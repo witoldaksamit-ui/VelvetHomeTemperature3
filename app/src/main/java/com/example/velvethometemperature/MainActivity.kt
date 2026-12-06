@@ -566,6 +566,7 @@ fun HomeScreen() {
     var dehum by remember { mutableStateOf<List<DehumEntry>>(emptyList()) }
     var thermo by remember { mutableStateOf<List<ThermoEntry>>(emptyList()) }
     var washer by remember { mutableStateOf<List<WasherEntry>>(emptyList()) }
+    var dryer by remember { mutableStateOf<List<WasherEntry>>(emptyList()) }
 
     // Dane odświeżane co minutę, ale tylko gdy aplikacja jest na ekranie (w tle nic nie pobiera).
     // Po powrocie do aplikacji odświeżenie następuje od razu.
@@ -590,6 +591,12 @@ fun HomeScreen() {
                         loadWasher()?.let {
                             washer = it
                             WasherNotifier.check(context, it)   // gdy aplikacja jest otwarta – powiadomienie od razu
+                        }
+                    }
+                    launch {
+                        loadDryer()?.let {
+                            dryer = it
+                            WasherNotifier.check(context, it, dryer = true)
                         }
                     }
                     launch {
@@ -636,7 +643,7 @@ fun HomeScreen() {
                 when (tab) {
                     HomeTab.TEMPERATURE -> TemperatureContent(rooms, thermo, selectedRange) { selectedRange = it }
                     HomeTab.HUMIDITY -> HumidityContent(rooms, dehum, selectedRange) { selectedRange = it }
-                    HomeTab.WASHING -> WashingContent(washer)
+                    HomeTab.WASHING -> WashingContent(washer, dryer)
                     HomeTab.GAS -> GasContent(gas)
                 }
             }
@@ -1049,32 +1056,34 @@ fun DehumidifierCard(entries: List<DehumEntry>) {
     }
 }
 
-// Zakładka Pranie: kafelek pralki i lista prań z 24 h (docelowo także suszarka)
+// Zakładka Pranie: kafelki pralki i suszarki oraz wspólna lista prań i suszeń z 24 h
 @Composable
-fun WashingContent(entries: List<WasherEntry>) {
+fun WashingContent(washer: List<WasherEntry>, dryer: List<WasherEntry>) {
     SectionTitle("Pranie")
-    WasherCard(entries)
-    WashCyclesCard(entries)
+    WasherCard(washer, isDryer = false)
+    WasherCard(dryer, isDryer = true)
+    WashCyclesCard(washer, dryer)
 }
 
 @Composable
-fun WasherCard(entries: List<WasherEntry>) {
+fun WasherCard(entries: List<WasherEntry>, isDryer: Boolean) {
     val last = entries.lastOrNull()
     val fmt = DateTimeFormatter.ofPattern("HH:mm")
     fun hhmm(t: ZonedDateTime) = t.withZoneSameInstant(ZoneId.systemDefault()).format(fmt)
     val (state, stateColor) = when {
-        last == null -> "Wyłączona" to Cream.copy(alpha = 0.6f)   // brak danych = pralka jeszcze nie odpowiadała
-        !last.online -> "Wyłączona" to Cream.copy(alpha = 0.6f)
+        last == null || !last.online -> "Wyłączona" to Cream.copy(alpha = 0.6f)   // brak danych = jeszcze nie odpowiadała
+        last.state == 2 && isDryer -> "Suszy" to GoodGreen
         last.state == 2 && last.phase in setOf(9, 10) -> "Wiruje" to GoodGreen
         last.state == 2 && last.phase in setOf(3, 4) -> "Płucze" to GoodGreen
         last.state == 2 -> "Pierze" to GoodGreen
         last.state == 3 -> "Pauza" to Gold
         last.state == 4 || last.state == 5 -> "Opóźniony start" to Gold
         last.state == 6 -> "Błąd" to ErrorRed
-        last.finished -> "Koniec prania" to GoodGreen
+        last.finished -> (if (isDryer) "Koniec suszenia" else "Koniec prania") to GoodGreen
         else -> "Gotowa" to Cream.copy(alpha = 0.75f)
     }
-    // w trakcie prania odczyt jest zapisywany co 5 min – starszy niż 15 min oznacza brak danych
+    val on = last != null && last.online
+    // w trakcie pracy odczyt jest zapisywany co 5 min – starszy niż 15 min oznacza brak danych
     val stale = last != null && last.running && last.timestamp.isBefore(ZonedDateTime.now().minusMinutes(15))
     val (leftValue, leftLabel) = when {
         last == null || !last.online -> "–" to "do końca"
@@ -1087,16 +1096,28 @@ fun WasherCard(entries: List<WasherEntry>) {
         last.finished -> "✓" to "gotowe"
         else -> "${last.remaining} min" to "czas programu"
     }
+    val v2 = when {
+        last == null || !on -> "–"
+        isDryer -> DRY_LEVELS[last.level] ?: if (last.level > 0) "poziom ${last.level}" else "–"
+        last.temp > 0 -> "${last.temp}°"
+        else -> "zimna"
+    }
+    val v3 = when {
+        last == null || !on -> "–"
+        isDryer -> if (last.program > 0) "${last.program}" else "–"
+        last.spin > 0 -> "${last.spin}"
+        else -> "–"
+    }
     val info = buildList {
         if (last != null && last.online) {
-            if (last.running) add("faza: " + (WASHER_PHASES[last.phase] ?: last.phase.toString()))
-            add("program ${last.program}")
+            if (last.running) add(if (isDryer) "faza ${last.phase}" else "faza: " + (WASHER_PHASES[last.phase] ?: last.phase.toString()))
+            if (!isDryer) add("program ${last.program}")
             if (last.remote) add("zdalne sterowanie")
         }
         if (last != null) add((if (last.online) "odczyt " else "od ") + hhmm(last.timestamp) + if (stale) " · nieaktualne" else "")
     }.joinToString(" · ")
     val alert = if (last != null && last.online && (last.error != 0 || last.state == 6)) {
-        "Błąd pralki" + (if (last.error != 0) " (kod ${last.error})" else "")
+        (if (isDryer) "Błąd suszarki" else "Błąd pralki") + (if (last.error != 0) " (kod ${last.error})" else "")
     } else null
 
     Column(
@@ -1111,7 +1132,7 @@ fun WasherCard(entries: List<WasherEntry>) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("PRALKA", fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp, color = Gold)
+            Text(if (isDryer) "SUSZARKA" else "PRALKA", fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp, color = Gold)
             Text(state, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = stateColor)
         }
         Spacer(modifier = Modifier.height(12.dp))
@@ -1121,18 +1142,13 @@ fun WasherCard(entries: List<WasherEntry>) {
                 Text(leftLabel, fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    if (last == null || !last.online) "–" else if (last.temp > 0) "${last.temp}°" else "zimna",
-                    fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Cream
-                )
-                Text("temperatura", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
+                Text(v2, fontSize = if (isDryer) 18.sp else 24.sp, fontWeight = FontWeight.Bold, color = Cream,
+                    modifier = Modifier.padding(top = if (isDryer) 4.dp else 0.dp))
+                Text(if (isDryer) "wysuszenie" else "temperatura", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    if (last == null || !last.online || last.spin == 0) "–" else "${last.spin}",
-                    fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Cream
-                )
-                Text("wirowanie", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
+                Text(v3, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Cream)
+                Text(if (isDryer) "program" else "wirowanie", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
             }
         }
         if (info.isNotEmpty()) {
@@ -1160,11 +1176,13 @@ fun WasherCard(entries: List<WasherEntry>) {
 }
 
 @Composable
-fun WashCyclesCard(entries: List<WasherEntry>) {
+fun WashCyclesCard(washer: List<WasherEntry>, dryer: List<WasherEntry>) {
     val fmt = DateTimeFormatter.ofPattern("HH:mm")
     fun hhmm(t: ZonedDateTime) = t.withZoneSameInstant(ZoneId.systemDefault()).format(fmt)
     val from = ZonedDateTime.now().minusHours(24)
-    val cycles = washCycles(entries).filter { (it.end ?: ZonedDateTime.now()).isAfter(from) }.reversed()
+    val cycles = (washCycles(washer).map { "Pralka" to it } + washCycles(dryer).map { "Suszarka" to it })
+        .filter { (it.second.end ?: ZonedDateTime.now()).isAfter(from) }
+        .sortedByDescending { it.second.start }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1172,29 +1190,35 @@ fun WashCyclesCard(entries: List<WasherEntry>) {
             .background(Panel, RoundedCornerShape(16.dp))
             .padding(16.dp)
     ) {
-        Text("PRANIA W OSTATNICH 24 H", fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp, color = Gold)
+        Text("OSTATNIE 24 H", fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp, color = Gold)
         Spacer(modifier = Modifier.height(10.dp))
         if (cycles.isEmpty()) {
             Text(
-                "Brak prań w ostatnich 24 h", fontSize = 13.sp, color = Cream.copy(alpha = 0.7f),
+                "Brak prań i suszeń w ostatnich 24 h", fontSize = 13.sp, color = Cream.copy(alpha = 0.7f),
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
         }
-        cycles.forEach { c ->
+        cycles.forEach { (name, c) ->
             val what = when {
                 c.end == null -> "trwa"
                 c.aborted -> "przerwane"
                 else -> "${java.time.Duration.between(c.start, c.end).toMinutes()} min"
             }
+            val details = "program ${c.program}" + when {
+                name == "Suszarka" -> DRY_LEVELS[c.level]?.let { ", $it" } ?: ""
+                c.temp > 0 -> ", ${c.temp}°"
+                else -> ""
+            }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
             ) {
-                Text("${hhmm(c.start)}–${c.end?.let { hhmm(it) } ?: "…"}", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Cream)
-                Text(
-                    "program ${c.program}" + (if (c.temp > 0) ", ${c.temp}°" else "") + " · $what",
-                    fontSize = 14.sp, color = Cream.copy(alpha = 0.75f)
-                )
+                Text("$name ${hhmm(c.start)}–${c.end?.let { hhmm(it) } ?: "…"}", fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold, color = Cream, softWrap = false)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("$details · $what", fontSize = 14.sp, color = Cream.copy(alpha = 0.75f),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f))
             }
         }
     }

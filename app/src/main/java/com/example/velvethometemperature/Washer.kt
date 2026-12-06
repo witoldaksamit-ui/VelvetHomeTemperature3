@@ -27,21 +27,23 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 
-// ---------- Pranie: pralka Candy (plik pralka.txt zapisywany przez Termometr) ----------
+// ---------- Pranie: pralka Candy i suszarka hOn (pliki pralka.txt / suszarka.txt zapisywane przez Termometr) ----------
 
 // Format linii: "<czas>,<odpowiada 1/0>,<stan>,<faza>,<program>,<temp.>,<obroty>,<min do końca>,<błąd>,<zdalne 1/0>"
-// stan: 1 gotowa, 2 pierze, 3 pauza, 4 wybór opóźnienia, 5 opóźniony start, 6 błąd, 7/8 koniec
+// suszarka.txt: "<czas>,<łączność 1/0>,<stan>,<faza>,<program>,<poziom suszenia>,<min do końca>,<błąd>,<zdalne 1/0>"
+// stan (oba): 1 gotowa, 2 pracuje, 3 pauza, 4 wybór opóźnienia, 5 opóźniony start, 6 błąd, 7/8 koniec
 data class WasherEntry(
     val timestamp: ZonedDateTime,
     val online: Boolean,   // false = pralka wyłączona / poza siecią
     val state: Int,
     val phase: Int,
     val program: Int,
-    val temp: Int,
-    val spin: Int,
+    val temp: Int,         // pralka: °C
+    val spin: Int,         // pralka: obr/min
     val remaining: Int,    // minuty do końca
     val error: Int,
-    val remote: Boolean
+    val remote: Boolean,
+    val level: Int = 0     // suszarka: stopień wysuszenia
 ) {
     val running get() = online && state in WASHER_RUNNING
     val finished get() = online && state in WASHER_DONE
@@ -54,15 +56,21 @@ val WASHER_PHASES = mapOf(
     6 to "suszenie", 7 to "błąd", 8 to "para", 9 to "wirowanie nocne", 10 to "wirowanie"
 )
 
-fun parseWasherData(rawText: String): List<WasherEntry> = rawText.lines().mapNotNull { line ->
+val DRY_LEVELS = mapOf(1 to "do prasowania", 2 to "do szafy", 3 to "bardzo suche")
+
+fun parseWasherData(rawText: String, dryer: Boolean = false): List<WasherEntry> = rawText.lines().mapNotNull { line ->
     val t = line.trim()
     if (t.isEmpty() || t.startsWith("#")) return@mapNotNull null
     try {
         val p = t.split(",").map { it.trim() }
         fun num(i: Int) = p.getOrNull(i)?.toIntOrNull() ?: 0
-        WasherEntry(
-            timestamp = ZonedDateTime.parse(p[0], DateTimeFormatter.ISO_DATE_TIME),
-            online = p.getOrNull(1) == "1",
+        val ts = ZonedDateTime.parse(p[0], DateTimeFormatter.ISO_DATE_TIME)
+        if (dryer) WasherEntry(
+            timestamp = ts, online = p.getOrNull(1) == "1",
+            state = num(2), phase = num(3), program = num(4), temp = 0, spin = 0,
+            remaining = num(6), error = num(7), remote = p.getOrNull(8) == "1", level = num(5)
+        ) else WasherEntry(
+            timestamp = ts, online = p.getOrNull(1) == "1",
             state = num(2), phase = num(3), program = num(4), temp = num(5), spin = num(6),
             remaining = num(7), error = num(8), remote = p.getOrNull(9) == "1"
         )
@@ -71,27 +79,30 @@ fun parseWasherData(rawText: String): List<WasherEntry> = rawText.lines().mapNot
     }
 }.sortedBy { it.timestamp }
 
-suspend fun loadWasher(): List<WasherEntry>? = try {
+private suspend fun loadLaundry(file: String, dryer: Boolean): List<WasherEntry>? = try {
     withContext(Dispatchers.IO) {
         val api = Retrofit.Builder()
             .baseUrl("https://raw.githubusercontent.com/")
             .addConverterFactory(ScalarsConverterFactory.create())
             .build()
             .create(TemperatureApi::class.java)
-        parseWasherData(api.getRoomFile("pralka.txt", System.currentTimeMillis()))
+        parseWasherData(api.getRoomFile(file, System.currentTimeMillis()), dryer)
     }
 } catch (e: Exception) {
     null
 }
 
-// Jedno pranie: od pierwszego odczytu "pierze" do "koniec" (end) albo przerwania (aborted); end == null – trwa
-data class WashCycle(val start: ZonedDateTime, val end: ZonedDateTime?, val program: Int, val temp: Int, val aborted: Boolean)
+suspend fun loadWasher(): List<WasherEntry>? = loadLaundry("pralka.txt", dryer = false)
+suspend fun loadDryer(): List<WasherEntry>? = loadLaundry("suszarka.txt", dryer = true)
+
+// Jedno pranie/suszenie: od pierwszego odczytu "pracuje" do "koniec" (end) albo przerwania (aborted); end == null – trwa
+data class WashCycle(val start: ZonedDateTime, val end: ZonedDateTime?, val program: Int, val temp: Int, val aborted: Boolean, val level: Int = 0)
 
 fun washCycles(entries: List<WasherEntry>): List<WashCycle> {
     val out = mutableListOf<WashCycle>()
     var cur: WashCycle? = null
     for (e in entries) {
-        if (e.online && e.state == 2 && cur == null) cur = WashCycle(e.timestamp, null, e.program, e.temp, false)
+        if (e.online && e.state == 2 && cur == null) cur = WashCycle(e.timestamp, null, e.program, e.temp, false, e.level)
         val c = cur ?: continue
         if (e.finished) { out.add(c.copy(end = e.timestamp)); cur = null }
         else if (!e.online || e.state == 1) { out.add(c.copy(end = e.timestamp, aborted = true)); cur = null }
@@ -100,34 +111,34 @@ fun washCycles(entries: List<WasherEntry>): List<WashCycle> {
     return out
 }
 
-// ---------- Powiadomienie o końcu prania ----------
+// ---------- Powiadomienie o końcu prania / suszenia ----------
 
 object WasherNotifier {
     private const val CHANNEL = "pranie"
     private const val PREFS = "pranie"
-    private const val KEY_LAST = "last_finish"
     private const val MAX_AGE_MIN = 180L   // starszych zakończeń nie zgłaszamy (np. po długim wyłączeniu telefonu)
 
-    // Wysyła powiadomienie, jeśli w danych jest zakończenie prania, o którym jeszcze nie powiadomiliśmy
-    fun check(context: Context, entries: List<WasherEntry>) {
+    // Wysyła powiadomienie, jeśli w danych jest zakończenie, o którym jeszcze nie powiadomiliśmy
+    fun check(context: Context, entries: List<WasherEntry>, dryer: Boolean = false) {
         val finish = washCycles(entries).lastOrNull { it.end != null && !it.aborted } ?: return
         val end = finish.end ?: return
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val key = if (dryer) "last_finish_dryer" else "last_finish"
         val endS = end.toEpochSecond()
-        if (endS <= prefs.getLong(KEY_LAST, 0L)) return
-        prefs.edit().putLong(KEY_LAST, endS).apply()
+        if (endS <= prefs.getLong(key, 0L)) return
+        prefs.edit().putLong(key, endS).apply()
         if (end.isBefore(ZonedDateTime.now().minusMinutes(MAX_AGE_MIN))) return
-        notify(context, end, finish)
+        notify(context, end, finish, dryer)
     }
 
-    private fun notify(context: Context, end: ZonedDateTime, cycle: WashCycle) {
+    private fun notify(context: Context, end: ZonedDateTime, cycle: WashCycle, dryer: Boolean) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Pranie", NotificationManager.IMPORTANCE_DEFAULT)
-                .apply { description = "Powiadomienie o zakończeniu prania" }
+                .apply { description = "Powiadomienie o zakończeniu prania i suszenia" }
         )
         val open = PendingIntent.getActivity(
             context, 0,
@@ -138,19 +149,23 @@ object WasherNotifier {
         val minutes = java.time.Duration.between(cycle.start, end).toMinutes()
         val n = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_washer)
-            .setContentTitle("Pranie zakończone")
-            .setContentText("Pralka skończyła o $time (program ${cycle.program}, $minutes min). Można wyjmować.")
+            .setContentTitle(if (dryer) "Suszenie zakończone" else "Pranie zakończone")
+            .setContentText(
+                (if (dryer) "Suszarka" else "Pralka") +
+                    " skończyła o $time (program ${cycle.program}, $minutes min). Można wyjmować."
+            )
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
-        runCatching { NotificationManagerCompat.from(context).notify(1001, n) }
+        runCatching { NotificationManagerCompat.from(context).notify(if (dryer) 1002 else 1001, n) }
     }
 }
 
-// Sprawdzanie końca prania w tle co 15 minut (najczęściej, na ile pozwala Android)
+// Sprawdzanie końca prania i suszenia w tle co 15 minut (najczęściej, na ile pozwala Android)
 class WasherCheckWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         loadWasher()?.let { WasherNotifier.check(applicationContext, it) }
+        loadDryer()?.let { WasherNotifier.check(applicationContext, it, dryer = true) }
         return Result.success()
     }
 
