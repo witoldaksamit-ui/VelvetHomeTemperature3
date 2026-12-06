@@ -1063,7 +1063,7 @@ fun WasherCard(entries: List<WasherEntry>) {
     val fmt = DateTimeFormatter.ofPattern("HH:mm")
     fun hhmm(t: ZonedDateTime) = t.withZoneSameInstant(ZoneId.systemDefault()).format(fmt)
     val (state, stateColor) = when {
-        last == null -> "brak danych" to Cream.copy(alpha = 0.6f)
+        last == null -> "Wyłączona" to Cream.copy(alpha = 0.6f)   // brak danych = pralka jeszcze nie odpowiadała
         !last.online -> "Wyłączona" to Cream.copy(alpha = 0.6f)
         last.state == 2 && last.phase in setOf(9, 10) -> "Wiruje" to GoodGreen
         last.state == 2 && last.phase in setOf(3, 4) -> "Płucze" to GoodGreen
