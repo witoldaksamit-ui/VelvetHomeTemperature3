@@ -1382,6 +1382,7 @@ fun TrvCard(roomName: String, entries: List<TrvEntry>) {
             color = if (stale) ErrorRed else Cream.copy(alpha = 0.75f),
             modifier = Modifier.align(Alignment.CenterHorizontally)
         )
+        TrvControls(roomName, last)
         if (last.batteryLow) {
             Spacer(modifier = Modifier.height(10.dp))
             Box(
@@ -1394,6 +1395,135 @@ fun TrvCard(roomName: String, entries: List<TrvEntry>) {
                 Text("Słaba bateria głowicy – wymień baterie", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ErrorRed)
             }
         }
+    }
+}
+
+// Sterowanie głowicą: nastawa ±0,5 °C, włącz/wyłącz, harmonogram/ręcznie.
+// Polecenie idzie przez plik na GitHubie do Termometru na Pi (patrz TrvControl.kt), więc zmiana
+// dociera do głowicy w ciągu ok. minuty; do tego czasu aplikacja pokazuje "czeka na głowicę".
+@Composable
+fun TrvControls(roomName: String, last: TrvEntry) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var desiredTarget by remember(roomName) { mutableStateOf<Float?>(null) }   // nastawa wysłana / do wysłania
+    var desiredOn by remember(roomName) { mutableStateOf<Boolean?>(null) }
+    var desiredSchedule by remember(roomName) { mutableStateOf<Boolean?>(null) }
+    var message by remember(roomName) { mutableStateOf<String?>(null) }
+    var messageIsError by remember(roomName) { mutableStateOf(false) }
+    var showTokenDialog by remember { mutableStateOf(false) }
+    var afterToken by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    // gdy głowica potwierdzi zmianę (nowe dane z Pi), czekające wartości znikają
+    LaunchedEffect(last) {
+        if (desiredTarget != null && kotlin.math.abs(desiredTarget!! - last.target) < 0.05f) desiredTarget = null
+        if (desiredOn == last.on) desiredOn = null
+        if (desiredSchedule == last.schedule) desiredSchedule = null
+        if (desiredTarget == null && desiredOn == null && desiredSchedule == null && !messageIsError) message = null
+    }
+
+    fun send(fields: Map<String, Any>) {
+        scope.launch {
+            when (val res = TrvControl.send(context, roomName, fields)) {
+                is TrvControl.Result.Ok -> {
+                    message = "Wysłano – głowica zmieni ustawienie w ciągu ok. minuty"; messageIsError = false
+                }
+                is TrvControl.Result.NoToken, is TrvControl.Result.BadToken -> {
+                    if (res is TrvControl.Result.BadToken) TrvControl.clearToken(context)
+                    message = if (res is TrvControl.Result.BadToken) "Token GitHub nie działa – wklej nowy" else null
+                    messageIsError = res is TrvControl.Result.BadToken
+                    afterToken = { send(fields) }
+                    showTokenDialog = true
+                }
+                is TrvControl.Result.Error -> {
+                    message = "Nie udało się wysłać (${res.message})"; messageIsError = true
+                }
+            }
+        }
+    }
+
+    // nastawa: kilka szybkich kliknięć ±0,5 wysyła jedno polecenie (1,5 s po ostatnim kliknięciu)
+    var targetToSend by remember(roomName) { mutableStateOf<Float?>(null) }
+    LaunchedEffect(targetToSend) {
+        val t = targetToSend ?: return@LaunchedEffect
+        delay(1500)
+        send(mapOf("target" to t.toDouble()))
+        targetToSend = null
+    }
+    fun changeTarget(delta: Float) {
+        val base = desiredTarget ?: last.target
+        val next = ((base + delta) * 2).roundToInt() / 2f
+        if (next < 5f || next > 30f) return
+        desiredTarget = next
+        targetToSend = next
+        message = null; messageIsError = false
+    }
+
+    val on = desiredOn ?: last.on
+    val schedule = desiredSchedule ?: last.schedule
+    val shownTarget = desiredTarget ?: last.target
+    val pending = desiredTarget != null || desiredOn != null || desiredSchedule != null
+
+    Spacer(modifier = Modifier.height(12.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        OutlinedButton(onClick = { changeTarget(-0.5f) }, enabled = on) { Text("−0,5", color = Cream) }
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 18.dp)) {
+            Text(String.format("%.1f°", shownTarget), fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                color = if (desiredTarget != null) Gold else Cream)
+            Text(if (desiredTarget != null) "ustawiam…" else "ustaw nastawę", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
+        }
+        OutlinedButton(onClick = { changeTarget(0.5f) }, enabled = on) { Text("+0,5", color = Cream) }
+    }
+    Spacer(modifier = Modifier.height(8.dp))
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(
+            onClick = { desiredOn = !on; message = null; messageIsError = false; send(mapOf("on" to !on)) },
+            modifier = Modifier.weight(1f)
+        ) { Text(if (on) "Wyłącz" else "Włącz", color = Cream, fontSize = 13.sp) }
+        OutlinedButton(
+            onClick = { desiredSchedule = !schedule; message = null; messageIsError = false; send(mapOf("schedule" to !schedule)) },
+            modifier = Modifier.weight(1f), enabled = on
+        ) { Text(if (schedule) "Harmonogram ✓" else "Ręcznie ✓", color = Cream, fontSize = 13.sp) }
+    }
+    val note = message ?: if (pending) "Czeka na potwierdzenie głowicy…" else null
+    if (note != null) {
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(note, fontSize = 12.sp, color = if (messageIsError) ErrorRed else Gold,
+            modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    }
+
+    if (showTokenDialog) {
+        var token by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showTokenDialog = false; afterToken = null },
+            title = { Text("Token GitHub") },
+            text = {
+                Column {
+                    Text(
+                        "Sterowanie zapisuje polecenie w repozytorium velvethome.github.io. Wklej token GitHub " +
+                            "(Fine-grained, tylko to repozytorium, uprawnienie Contents: Read and write). " +
+                            "Token zostaje tylko w tym telefonie.",
+                        fontSize = 13.sp
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(value = token, onValueChange = { token = it }, singleLine = true,
+                        label = { Text("github_pat_…") })
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (token.isNotBlank()) {
+                        TrvControl.saveToken(context, token)
+                        showTokenDialog = false
+                        afterToken?.invoke(); afterToken = null
+                    }
+                }) { Text("Zapisz i wyślij") }
+            },
+            dismissButton = { TextButton(onClick = { showTokenDialog = false; afterToken = null }) { Text("Anuluj") } }
+        )
     }
 }
 
