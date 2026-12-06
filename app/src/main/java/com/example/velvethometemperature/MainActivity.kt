@@ -567,6 +567,7 @@ fun HomeScreen() {
     var thermo by remember { mutableStateOf<List<ThermoEntry>>(emptyList()) }
     var washer by remember { mutableStateOf<List<WasherEntry>>(emptyList()) }
     var dryer by remember { mutableStateOf<List<WasherEntry>>(emptyList()) }
+    var trvs by remember { mutableStateOf<Map<String, List<TrvEntry>>>(emptyMap()) }
 
     // Dane odświeżane co minutę, ale tylko gdy aplikacja jest na ekranie (w tle nic nie pobiera).
     // Po powrocie do aplikacji odświeżenie następuje od razu.
@@ -587,6 +588,7 @@ fun HomeScreen() {
                     }
                     launch { loadDehum()?.let { dehum = it } }
                     launch { loadThermo()?.let { thermo = it } }
+                    launch { loadTrvs().takeIf { it.isNotEmpty() }?.let { trvs = it } }
                     launch {
                         loadWasher()?.let {
                             washer = it
@@ -641,7 +643,7 @@ fun HomeScreen() {
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 when (tab) {
-                    HomeTab.TEMPERATURE -> TemperatureContent(rooms, thermo, selectedRange) { selectedRange = it }
+                    HomeTab.TEMPERATURE -> TemperatureContent(rooms, thermo, trvs, selectedRange) { selectedRange = it }
                     HomeTab.HUMIDITY -> HumidityContent(rooms, dehum, selectedRange) { selectedRange = it }
                     HomeTab.WASHING -> WashingContent(washer, dryer)
                     HomeTab.GAS -> GasContent(gas)
@@ -880,7 +882,13 @@ private fun filterRange(rooms: RoomsData, range: TimeRange): Map<String, List<Ro
 
 // Zakładka Temperatura: kafelki z temperaturą i baterią, zakres, wykres każdego pomieszczenia
 @Composable
-fun TemperatureContent(rooms: RoomsData, thermo: List<ThermoEntry>, range: TimeRange, onRange: (TimeRange) -> Unit) {
+fun TemperatureContent(
+    rooms: RoomsData,
+    thermo: List<ThermoEntry>,
+    trvs: Map<String, List<TrvEntry>>,
+    range: TimeRange,
+    onRange: (TimeRange) -> Unit
+) {
     SectionTitle("Temperatura")
     if (!LoadingOrError(rooms.loading, rooms.error)) return
 
@@ -901,13 +909,29 @@ fun TemperatureContent(rooms: RoomsData, thermo: List<ThermoEntry>, range: TimeR
         )
     }
     ThermostatCard(thermo)
+    trvs.forEach { (roomName, entries) -> TrvCard(roomName, entries) }
     RangeChips(range, onRange)
     Spacer(modifier = Modifier.height(8.dp))
 
     val filtered = remember(rooms, range) { filterRange(rooms, range) }
     ROOMS.forEach { room ->
         val entries = filtered[room.file].orEmpty()
-        if (entries.size >= 2) {
+        // nastawa głowicy (jeśli pomieszczenie ją ma) jako druga seria na wykresie pokoju
+        val trvPoints = trvs[room.name].orEmpty().filter { it.on && entries.isNotEmpty() && !it.timestamp.isBefore(entries.first().timestamp) }
+        if (entries.size >= 2 && trvPoints.size >= 2) {
+            MultiLineChart(
+                title = room.name,
+                series = listOf(
+                    ChartSeries("Temperatura", entries.map { it.timestamp.toEpochSecond() }, entries.map { it.temperature }, room.color),
+                    ChartSeries("Nastawa głowicy", trvPoints.map { it.timestamp.toEpochSecond() }, trvPoints.map { it.target }, Color(0xFFE0B04A))
+                ),
+                axisFormat = "%.1f°C",
+                valueFormat = "%.1f°C",
+                leftMargin = 44.dp,
+                minPad = 0.5f,
+                smoothingWindow = 5
+            )
+        } else if (entries.size >= 2) {
             TemperatureChart(title = room.name, entries = entries, lineColor = room.color)
         } else {
             ChartPlaceholder(
@@ -1298,6 +1322,76 @@ fun ThermostatCard(entries: List<ThermoEntry>) {
             ) {
                 Text(alerts.joinToString(" · "), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ErrorRed,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
+        }
+    }
+}
+
+// Kafelek głowicy termostatycznej: temperatura przy głowicy, nastawa, otwarcie zaworu, tryb, bateria
+@Composable
+fun TrvCard(roomName: String, entries: List<TrvEntry>) {
+    val last = entries.lastOrNull() ?: return
+    val roomColor = ROOMS.firstOrNull { it.name == roomName }?.color ?: Cream
+    val (state, stateColor) = when {
+        !last.on -> "Wyłączona" to Cream.copy(alpha = 0.6f)
+        last.heating -> "Grzeje" to HeatOrange
+        else -> "Nie grzeje" to Cream.copy(alpha = 0.75f)
+    }
+    val stale = last.timestamp.isBefore(ZonedDateTime.now().minusMinutes(STALE_MINUTES))
+    val time = last.timestamp.withZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))
+    val info = listOf(
+        if (last.schedule) "harmonogram" else "ręcznie",
+        if (last.batteryLow) "bateria słaba" else "bateria OK",
+        if (stale) "$time · nieaktualne" else time
+    ).joinToString(" · ")
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 10.dp)
+            .background(Panel, RoundedCornerShape(16.dp))
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("GŁOWICA – ${roomName.uppercase()}", fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp, color = Gold)
+            Text(state, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = stateColor)
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(String.format("%.1f°", last.temperature), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = roomColor)
+                Text("przy głowicy", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(if (last.on) String.format("%.1f°", last.target) else "–", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Cream)
+                Text("nastawa", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(last.opening?.let { "$it%" } ?: "–", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Cream)
+                Text("otwarcie zaworu", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = info,
+            fontSize = 12.sp,
+            color = if (stale) ErrorRed else Cream.copy(alpha = 0.75f),
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        )
+        if (last.batteryLow) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ErrorRed.copy(alpha = 0.15f), RoundedCornerShape(10.dp))
+                    .padding(8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("Słaba bateria głowicy – wymień baterie", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ErrorRed)
             }
         }
     }
