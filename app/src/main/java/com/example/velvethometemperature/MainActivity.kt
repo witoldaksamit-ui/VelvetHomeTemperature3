@@ -1,6 +1,11 @@
 package com.example.velvethometemperature
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.Crossfade
@@ -125,8 +130,17 @@ enum class AppScreen {
 }
 
 class MainActivity : ComponentActivity() {
+    // Zgoda na powiadomienia (Android 13+) – potrzebna do powiadomienia o końcu prania
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        WasherCheckWorker.schedule(this)   // sprawdzanie końca prania w tle co 15 min
         setContent {
             MaterialTheme {
                 Surface(
@@ -359,6 +373,7 @@ fun smoothValues(values: List<Float>, window: Int): List<Float> {
 enum class HomeTab(val label: String) {
     TEMPERATURE("Temperatura"),
     HUMIDITY("Wilgotność"),
+    WASHING("Pranie"),
     GAS("Licznik gazu")
 }
 
@@ -550,6 +565,7 @@ fun HomeScreen() {
     var gas by remember { mutableStateOf(GasData()) }
     var dehum by remember { mutableStateOf<List<DehumEntry>>(emptyList()) }
     var thermo by remember { mutableStateOf<List<ThermoEntry>>(emptyList()) }
+    var washer by remember { mutableStateOf<List<WasherEntry>>(emptyList()) }
 
     // Dane odświeżane co minutę, ale tylko gdy aplikacja jest na ekranie (w tle nic nie pobiera).
     // Po powrocie do aplikacji odświeżenie następuje od razu.
@@ -570,6 +586,12 @@ fun HomeScreen() {
                     }
                     launch { loadDehum()?.let { dehum = it } }
                     launch { loadThermo()?.let { thermo = it } }
+                    launch {
+                        loadWasher()?.let {
+                            washer = it
+                            WasherNotifier.check(context, it)   // gdy aplikacja jest otwarta – powiadomienie od razu
+                        }
+                    }
                     launch {
                         val fresh = loadGas()
                         // przy chwilowym błędzie zostają poprzednie odczyty
@@ -614,6 +636,7 @@ fun HomeScreen() {
                 when (tab) {
                     HomeTab.TEMPERATURE -> TemperatureContent(rooms, thermo, selectedRange) { selectedRange = it }
                     HomeTab.HUMIDITY -> HumidityContent(rooms, dehum, selectedRange) { selectedRange = it }
+                    HomeTab.WASHING -> WashingContent(washer)
                     HomeTab.GAS -> GasContent(gas)
                 }
             }
@@ -649,8 +672,10 @@ fun TabBar(selected: HomeTab, onSelect: (HomeTab) -> Unit, modifier: Modifier = 
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = t.label,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     color = Cream,
+                    maxLines = 1,
+                    softWrap = false,
                     fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
                 )
             }
@@ -683,6 +708,13 @@ fun TabIcon(tab: HomeTab, color: Color) {
                 path.cubicTo(w * 0.25f, w * 0.42f, w * 0.5f, w * 0.12f, w * 0.5f, w * 0.12f)
                 path.close()
                 drawPath(path, color, style = stroke)
+            }
+            HomeTab.WASHING -> {
+                // pralka: obudowa, panel u góry i bęben
+                drawRoundRect(color, topLeft = Offset(w * 0.17f, w * 0.12f), size = Size(w * 0.66f, w * 0.76f),
+                    cornerRadius = CornerRadius(w * 0.1f), style = stroke)
+                drawLine(color, Offset(w * 0.17f, w * 0.31f), Offset(w * 0.83f, w * 0.31f), strokeWidth = 1.8.dp.toPx())
+                drawCircle(color, radius = w * 0.17f, center = Offset(w * 0.5f, w * 0.58f), style = stroke)
             }
             HomeTab.GAS -> {
                 path.moveTo(w * 0.5f, w * 0.12f)
@@ -1012,6 +1044,157 @@ fun DehumidifierCard(entries: List<DehumEntry>) {
                 contentAlignment = Alignment.Center
             ) {
                 Text(alerts.joinToString(" · "), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ErrorRed)
+            }
+        }
+    }
+}
+
+// Zakładka Pranie: kafelek pralki i lista prań z 24 h (docelowo także suszarka)
+@Composable
+fun WashingContent(entries: List<WasherEntry>) {
+    SectionTitle("Pranie")
+    WasherCard(entries)
+    WashCyclesCard(entries)
+}
+
+@Composable
+fun WasherCard(entries: List<WasherEntry>) {
+    val last = entries.lastOrNull()
+    val fmt = DateTimeFormatter.ofPattern("HH:mm")
+    fun hhmm(t: ZonedDateTime) = t.withZoneSameInstant(ZoneId.systemDefault()).format(fmt)
+    val (state, stateColor) = when {
+        last == null -> "brak danych" to Cream.copy(alpha = 0.6f)
+        !last.online -> "Wyłączona" to Cream.copy(alpha = 0.6f)
+        last.state == 2 && last.phase in setOf(9, 10) -> "Wiruje" to GoodGreen
+        last.state == 2 && last.phase in setOf(3, 4) -> "Płucze" to GoodGreen
+        last.state == 2 -> "Pierze" to GoodGreen
+        last.state == 3 -> "Pauza" to Gold
+        last.state == 4 || last.state == 5 -> "Opóźniony start" to Gold
+        last.state == 6 -> "Błąd" to ErrorRed
+        last.finished -> "Koniec prania" to GoodGreen
+        else -> "Gotowa" to Cream.copy(alpha = 0.75f)
+    }
+    // w trakcie prania odczyt jest zapisywany co 5 min – starszy niż 15 min oznacza brak danych
+    val stale = last != null && last.running && last.timestamp.isBefore(ZonedDateTime.now().minusMinutes(15))
+    val (leftValue, leftLabel) = when {
+        last == null || !last.online -> "–" to "do końca"
+        last.running -> {
+            val passed = java.time.Duration.between(last.timestamp, ZonedDateTime.now()).toMinutes().toInt()
+            val left = (last.remaining - passed).coerceAtLeast(0)
+            val text = if (left >= 60) "${left / 60} h ${left % 60} min" else "$left min"
+            text to "do końca (ok. ${hhmm(last.timestamp.plusMinutes(last.remaining.toLong()))})"
+        }
+        last.finished -> "✓" to "gotowe"
+        else -> "${last.remaining} min" to "czas programu"
+    }
+    val info = buildList {
+        if (last != null && last.online) {
+            if (last.running) add("faza: " + (WASHER_PHASES[last.phase] ?: last.phase.toString()))
+            add("program ${last.program}")
+            if (last.remote) add("zdalne sterowanie")
+        }
+        if (last != null) add((if (last.online) "odczyt " else "od ") + hhmm(last.timestamp) + if (stale) " · nieaktualne" else "")
+    }.joinToString(" · ")
+    val alert = if (last != null && last.online && (last.error != 0 || last.state == 6)) {
+        "Błąd pralki" + (if (last.error != 0) " (kod ${last.error})" else "")
+    } else null
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 10.dp)
+            .background(Panel, RoundedCornerShape(16.dp))
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("PRALKA", fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp, color = Gold)
+            Text(state, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = stateColor)
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(leftValue, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Gold)
+                Text(leftLabel, fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    if (last == null || !last.online) "–" else if (last.temp > 0) "${last.temp}°" else "zimna",
+                    fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Cream
+                )
+                Text("temperatura", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    if (last == null || !last.online || last.spin == 0) "–" else "${last.spin}",
+                    fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Cream
+                )
+                Text("wirowanie", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
+            }
+        }
+        if (info.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = info,
+                fontSize = 12.sp,
+                color = if (stale) ErrorRed else Cream.copy(alpha = 0.75f),
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            )
+        }
+        if (alert != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ErrorRed.copy(alpha = 0.15f), RoundedCornerShape(10.dp))
+                    .padding(8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(alert, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ErrorRed)
+            }
+        }
+    }
+}
+
+@Composable
+fun WashCyclesCard(entries: List<WasherEntry>) {
+    val fmt = DateTimeFormatter.ofPattern("HH:mm")
+    fun hhmm(t: ZonedDateTime) = t.withZoneSameInstant(ZoneId.systemDefault()).format(fmt)
+    val from = ZonedDateTime.now().minusHours(24)
+    val cycles = washCycles(entries).filter { (it.end ?: ZonedDateTime.now()).isAfter(from) }.reversed()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 10.dp)
+            .background(Panel, RoundedCornerShape(16.dp))
+            .padding(16.dp)
+    ) {
+        Text("PRANIA W OSTATNICH 24 H", fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp, color = Gold)
+        Spacer(modifier = Modifier.height(10.dp))
+        if (cycles.isEmpty()) {
+            Text(
+                "Brak prań w ostatnich 24 h", fontSize = 13.sp, color = Cream.copy(alpha = 0.7f),
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            )
+        }
+        cycles.forEach { c ->
+            val what = when {
+                c.end == null -> "trwa"
+                c.aborted -> "przerwane"
+                else -> "${java.time.Duration.between(c.start, c.end).toMinutes()} min"
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("${hhmm(c.start)}–${c.end?.let { hhmm(it) } ?: "…"}", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Cream)
+                Text(
+                    "program ${c.program}" + (if (c.temp > 0) ", ${c.temp}°" else "") + " · $what",
+                    fontSize = 14.sp, color = Cream.copy(alpha = 0.75f)
+                )
             }
         }
     }
