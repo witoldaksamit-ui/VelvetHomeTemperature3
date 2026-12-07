@@ -1397,49 +1397,30 @@ fun TrvCard(roomName: String, entries: List<TrvEntry>, roomTemp: Float?) {
     }
 }
 
-// Sterowanie głowicą – trzy tryby:
-//  Grzanie WŁ  = nastawa na maksimum (zawór otwarty), tryb ręczny
-//  Grzanie WYŁ = nastawa na minimum (zawór zamknięty), tryb ręczny
-//  Harmonogram = głowica sama wykonuje swój harmonogram (ustawiany w aplikacji Tuya)
-// Polecenie idzie przez plik na GitHubie do Termometru na Pi (patrz TrvControl.kt), więc dociera w ciągu ok. minuty.
-const val TRV_HEAT_ON = 30.0f
-const val TRV_HEAT_OFF = 5.0f
-
-enum class TrvMode(val label: String) { HEAT_ON("Grzanie WŁ"), HEAT_OFF("Grzanie WYŁ"), SCHEDULE("Harmonogram") }
-
+// Sterowanie głowicą: nastawa ±0,5 °C, włącz/wyłącz, harmonogram/ręcznie.
+// Polecenie idzie przez plik na GitHubie do Termometru na Pi (patrz TrvControl.kt), więc zmiana
+// dociera do głowicy w ciągu ok. minuty; do tego czasu aplikacja pokazuje "czeka na głowicę".
 @Composable
 fun TrvControls(roomName: String, last: TrvEntry) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var desired by remember(roomName) { mutableStateOf<TrvMode?>(null) }   // wysłane, czeka na potwierdzenie
+    var desiredTarget by remember(roomName) { mutableStateOf<Float?>(null) }   // nastawa wysłana / do wysłania
+    var desiredOn by remember(roomName) { mutableStateOf<Boolean?>(null) }
+    var desiredSchedule by remember(roomName) { mutableStateOf<Boolean?>(null) }
     var message by remember(roomName) { mutableStateOf<String?>(null) }
     var messageIsError by remember(roomName) { mutableStateOf(false) }
     var showTokenDialog by remember { mutableStateOf(false) }
     var afterToken by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-    // aktualny tryb z odczytu głowicy; null = tryb ręczny z nastawą pośrednią
-    val modeNow: TrvMode? = when {
-        !last.on -> TrvMode.HEAT_OFF
-        last.schedule -> TrvMode.SCHEDULE
-        last.target >= TRV_HEAT_ON - 0.05f -> TrvMode.HEAT_ON
-        last.target <= TRV_HEAT_OFF + 0.05f -> TrvMode.HEAT_OFF
-        else -> null
-    }
-
-    // gdy głowica potwierdzi zmianę (nowe dane z Pi), czekająca wartość znika
+    // gdy głowica potwierdzi zmianę (nowe dane z Pi), czekające wartości znikają
     LaunchedEffect(last) {
-        if (desired != null && desired == modeNow && last.on) {
-            desired = null
-            if (!messageIsError) message = null
-        }
+        if (desiredTarget != null && kotlin.math.abs(desiredTarget!! - last.target) < 0.05f) desiredTarget = null
+        if (desiredOn == last.on) desiredOn = null
+        if (desiredSchedule == last.schedule) desiredSchedule = null
+        if (desiredTarget == null && desiredOn == null && desiredSchedule == null && !messageIsError) message = null
     }
 
-    fun send(mode: TrvMode) {
-        val fields: Map<String, Any> = when (mode) {
-            TrvMode.HEAT_ON -> mapOf("target" to TRV_HEAT_ON.toDouble(), "on" to true, "schedule" to false)
-            TrvMode.HEAT_OFF -> mapOf("target" to TRV_HEAT_OFF.toDouble(), "on" to true, "schedule" to false)
-            TrvMode.SCHEDULE -> mapOf("on" to true, "schedule" to true)
-        }
+    fun send(fields: Map<String, Any>) {
         scope.launch {
             when (val res = TrvControl.send(context, roomName, fields)) {
                 is TrvControl.Result.Ok -> {
@@ -1449,49 +1430,64 @@ fun TrvControls(roomName: String, last: TrvEntry) {
                     if (res is TrvControl.Result.BadToken) TrvControl.clearToken(context)
                     message = if (res is TrvControl.Result.BadToken) "Token GitHub nie działa – wklej nowy" else null
                     messageIsError = res is TrvControl.Result.BadToken
-                    afterToken = { send(mode) }
+                    afterToken = { send(fields) }
                     showTokenDialog = true
                 }
                 is TrvControl.Result.Error -> {
-                    desired = null
                     message = "Nie udało się wysłać (${res.message})"; messageIsError = true
                 }
             }
         }
     }
 
-    val shown = desired ?: modeNow
-    Spacer(modifier = Modifier.height(12.dp))
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        TrvMode.values().forEach { mode ->
-            val selected = shown == mode
-            val tint = when (mode) {
-                TrvMode.HEAT_ON -> HeatOrange
-                TrvMode.HEAT_OFF -> Plum
-                TrvMode.SCHEDULE -> Gold
-            }
-            OutlinedButton(
-                onClick = {
-                    if (selected && desired == null) return@OutlinedButton
-                    desired = mode; message = null; messageIsError = false
-                    send(mode)
-                },
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = if (selected) tint.copy(alpha = 0.35f) else Color.Transparent
-                )
-            ) {
-                Text(mode.label, color = Cream, fontSize = 13.sp, maxLines = 1, softWrap = false,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-            }
-        }
+    // nastawa: kilka szybkich kliknięć ±0,5 wysyła jedno polecenie (1,5 s po ostatnim kliknięciu)
+    var targetToSend by remember(roomName) { mutableStateOf<Float?>(null) }
+    LaunchedEffect(targetToSend) {
+        val t = targetToSend ?: return@LaunchedEffect
+        delay(1500)
+        send(mapOf("target" to t.toDouble()))
+        targetToSend = null
     }
-    val note = message
-        ?: if (desired != null) "Czeka na potwierdzenie głowicy…"
-        else if (modeNow == null) String.format("Nastawa %.1f° – wybierz tryb", last.target)
-        else if (modeNow == TrvMode.SCHEDULE) "Harmonogram ustawiasz w aplikacji Tuya"
-        else null
+    fun changeTarget(delta: Float) {
+        val base = desiredTarget ?: last.target
+        val next = ((base + delta) * 2).roundToInt() / 2f
+        if (next < 5f || next > 30f) return
+        desiredTarget = next
+        targetToSend = next
+        message = null; messageIsError = false
+    }
+
+    val on = desiredOn ?: last.on
+    val schedule = desiredSchedule ?: last.schedule
+    val shownTarget = desiredTarget ?: last.target
+    val pending = desiredTarget != null || desiredOn != null || desiredSchedule != null
+
+    Spacer(modifier = Modifier.height(12.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        OutlinedButton(onClick = { changeTarget(-0.5f) }, enabled = on) { Text("−0,5", color = Cream) }
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 18.dp)) {
+            Text(String.format("%.1f°", shownTarget), fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                color = if (desiredTarget != null) Gold else Cream)
+            Text(if (desiredTarget != null) "ustawiam…" else "ustaw nastawę", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
+        }
+        OutlinedButton(onClick = { changeTarget(0.5f) }, enabled = on) { Text("+0,5", color = Cream) }
+    }
+    Spacer(modifier = Modifier.height(8.dp))
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(
+            onClick = { desiredOn = !on; message = null; messageIsError = false; send(mapOf("on" to !on)) },
+            modifier = Modifier.weight(1f)
+        ) { Text(if (on) "Wyłącz" else "Włącz", color = Cream, fontSize = 13.sp) }
+        OutlinedButton(
+            onClick = { desiredSchedule = !schedule; message = null; messageIsError = false; send(mapOf("schedule" to !schedule)) },
+            modifier = Modifier.weight(1f), enabled = on
+        ) { Text(if (schedule) "Harmonogram ✓" else "Ręcznie ✓", color = Cream, fontSize = 13.sp) }
+    }
+    val note = message ?: if (pending) "Czeka na potwierdzenie głowicy…" else null
     if (note != null) {
         Spacer(modifier = Modifier.height(6.dp))
         Text(note, fontSize = 12.sp, color = if (messageIsError) ErrorRed else Gold,
