@@ -1323,11 +1323,7 @@ fun ThermostatCard(entries: List<ThermoEntry>) {
 fun TrvCard(roomName: String, entries: List<TrvEntry>, roomTemp: Float?) {
     val last = entries.lastOrNull() ?: return
     val roomColor = ROOMS.firstOrNull { it.name == roomName }?.color ?: Cream
-    val (state, stateColor) = when {
-        !last.on -> "Wyłączona" to Cream.copy(alpha = 0.6f)
-        last.heating -> "Grzeje" to HeatOrange
-        else -> "Nie grzeje" to Cream.copy(alpha = 0.75f)
-    }
+    val (state, stateColor) = if (last.on) "Włączona" to GoodGreen else "Wyłączona" to Cream.copy(alpha = 0.6f)
     val stale = last.timestamp.isBefore(ZonedDateTime.now().minusMinutes(STALE_MINUTES))
     val time = last.timestamp.withZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))
     val info = listOf(
