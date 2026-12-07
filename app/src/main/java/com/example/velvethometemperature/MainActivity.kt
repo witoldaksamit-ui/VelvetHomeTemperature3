@@ -374,6 +374,7 @@ enum class HomeTab(val label: String) {
     TEMPERATURE("Temperatura"),
     HUMIDITY("Wilgotność"),
     WASHING("Pranie"),
+    PRINTER("Drukarka"),
     GAS("Licznik gazu")
 }
 
@@ -568,6 +569,7 @@ fun HomeScreen() {
     var washer by remember { mutableStateOf<List<WasherEntry>>(emptyList()) }
     var dryer by remember { mutableStateOf<List<WasherEntry>>(emptyList()) }
     var trvs by remember { mutableStateOf<Map<String, List<TrvEntry>>>(emptyMap()) }
+    var printer by remember { mutableStateOf<List<PlugEntry>>(emptyList()) }
 
     // Dane odświeżane co minutę, ale tylko gdy aplikacja jest na ekranie (w tle nic nie pobiera).
     // Po powrocie do aplikacji odświeżenie następuje od razu.
@@ -589,6 +591,7 @@ fun HomeScreen() {
                     launch { loadDehum()?.let { dehum = it } }
                     launch { loadThermo()?.let { thermo = it } }
                     launch { loadTrvs().takeIf { it.isNotEmpty() }?.let { trvs = it } }
+                    launch { loadPlug("drukarka")?.let { printer = it } }
                     launch {
                         loadWasher()?.let {
                             washer = it
@@ -646,6 +649,7 @@ fun HomeScreen() {
                     HomeTab.TEMPERATURE -> TemperatureContent(rooms, thermo, trvs, selectedRange) { selectedRange = it }
                     HomeTab.HUMIDITY -> HumidityContent(rooms, dehum, selectedRange) { selectedRange = it }
                     HomeTab.WASHING -> WashingContent(washer, dryer)
+                    HomeTab.PRINTER -> PrinterContent(printer)
                     HomeTab.GAS -> GasContent(gas)
                 }
             }
@@ -681,7 +685,7 @@ fun TabBar(selected: HomeTab, onSelect: (HomeTab) -> Unit, modifier: Modifier = 
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = t.label,
-                    fontSize = 12.sp,
+                    fontSize = 10.5.sp,
                     color = Cream,
                     maxLines = 1,
                     softWrap = false,
@@ -724,6 +728,13 @@ fun TabIcon(tab: HomeTab, color: Color) {
                     cornerRadius = CornerRadius(w * 0.1f), style = stroke)
                 drawLine(color, Offset(w * 0.17f, w * 0.31f), Offset(w * 0.83f, w * 0.31f), strokeWidth = 1.8.dp.toPx())
                 drawCircle(color, radius = w * 0.17f, center = Offset(w * 0.5f, w * 0.58f), style = stroke)
+            }
+            HomeTab.PRINTER -> {
+                // drukarka: kartka u góry, korpus i wydruk na dole
+                drawRect(color, topLeft = Offset(w * 0.3f, w * 0.12f), size = Size(w * 0.4f, w * 0.22f), style = stroke)
+                drawRoundRect(color, topLeft = Offset(w * 0.12f, w * 0.34f), size = Size(w * 0.76f, w * 0.36f),
+                    cornerRadius = CornerRadius(w * 0.06f), style = stroke)
+                drawRect(color, topLeft = Offset(w * 0.3f, w * 0.58f), size = Size(w * 0.4f, w * 0.3f), style = stroke)
             }
             HomeTab.GAS -> {
                 path.moveTo(w * 0.5f, w * 0.12f)
@@ -1081,6 +1092,140 @@ fun DehumidifierCard(entries: List<DehumEntry>) {
             }
         }
     }
+}
+
+// Zakładka Drukarka: stan kontaktu zasilającego drukarkę i przycisk włącz/wyłącz.
+// Polecenie idzie przez plik na GitHubie do Termometru na Pi, więc dociera w ciągu ok. minuty.
+@Composable
+fun PrinterContent(entries: List<PlugEntry>) {
+    SectionTitle("Drukarka")
+    PlugCard("Drukarka", "drukarka", entries)
+}
+
+@Composable
+fun PlugCard(title: String, name: String, entries: List<PlugEntry>) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val last = entries.lastOrNull()
+    var desired by remember(name) { mutableStateOf<Boolean?>(null) }   // wysłane, czeka na potwierdzenie
+    var message by remember(name) { mutableStateOf<String?>(null) }
+    var messageIsError by remember(name) { mutableStateOf(false) }
+    var showTokenDialog by remember { mutableStateOf(false) }
+    var afterToken by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    LaunchedEffect(last) {
+        if (last != null && desired == last.on) {
+            desired = null
+            if (!messageIsError) message = null
+        }
+    }
+
+    fun send(on: Boolean) {
+        scope.launch {
+            when (val res = TrvControl.sendPlug(context, name, on)) {
+                is TrvControl.Result.Ok -> { message = "Wysłano – kontakt przełączy się w ciągu ok. minuty"; messageIsError = false }
+                is TrvControl.Result.NoToken, is TrvControl.Result.BadToken -> {
+                    if (res is TrvControl.Result.BadToken) TrvControl.clearToken(context)
+                    message = if (res is TrvControl.Result.BadToken) "Token GitHub nie działa – wklej nowy" else null
+                    messageIsError = res is TrvControl.Result.BadToken
+                    afterToken = { send(on) }
+                    showTokenDialog = true
+                }
+                is TrvControl.Result.Error -> { desired = null; message = "Nie udało się wysłać (${res.message})"; messageIsError = true }
+            }
+        }
+    }
+
+    val stale = last != null && last.timestamp.isBefore(ZonedDateTime.now().minusMinutes(STALE_MINUTES))
+    val (state, stateColor) = when {
+        last == null -> "brak danych" to Cream.copy(alpha = 0.6f)
+        !last.online -> "Brak połączenia" to ErrorRed
+        last.on -> "Włączona" to GoodGreen
+        else -> "Wyłączona" to Cream.copy(alpha = 0.6f)
+    }
+    val shownOn = desired ?: last?.on ?: false
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 10.dp)
+            .background(Panel, RoundedCornerShape(16.dp))
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title.uppercase(), fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp, color = Gold)
+            Text(state, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = stateColor)
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+        Button(
+            onClick = {
+                val target = !shownOn
+                desired = target; message = null; messageIsError = false
+                send(target)
+            },
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+            enabled = last != null,
+            colors = ButtonDefaults.buttonColors(containerColor = if (shownOn) Plum else GoodGreen.copy(alpha = 0.8f))
+        ) {
+            Text(if (shownOn) "Wyłącz" else "Włącz", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Cream)
+        }
+        val note = message ?: if (desired != null) "Czeka na potwierdzenie kontaktu…" else null
+        if (note != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(note, fontSize = 12.sp, color = if (messageIsError) ErrorRed else Gold,
+                modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        }
+        if (last != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            val time = last.timestamp.withZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))
+            Text(
+                "odczyt $time" + if (stale) " · nieaktualne" else "",
+                fontSize = 12.sp,
+                color = if (stale) ErrorRed else Cream.copy(alpha = 0.75f),
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            )
+        }
+    }
+
+    if (showTokenDialog) {
+        GithubTokenDialog(
+            onSave = { token ->
+                TrvControl.saveToken(context, token)
+                showTokenDialog = false
+                afterToken?.invoke(); afterToken = null
+            },
+            onDismiss = { showTokenDialog = false; afterToken = null }
+        )
+    }
+}
+
+// Okno do wklejenia tokenu GitHub (zapis poleceń sterowania do repozytorium z danymi)
+@Composable
+fun GithubTokenDialog(onSave: (String) -> Unit, onDismiss: () -> Unit) {
+    var token by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Token GitHub") },
+        text = {
+            Column {
+                Text(
+                    "Sterowanie zapisuje polecenie w repozytorium velvethome.github.io. Wklej token GitHub " +
+                        "(Fine-grained, tylko to repozytorium, uprawnienie Contents: Read and write). " +
+                        "Token zostaje tylko w tym telefonie.",
+                    fontSize = 13.sp
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(value = token, onValueChange = { token = it }, singleLine = true,
+                    label = { Text("github_pat_…") })
+            }
+        },
+        confirmButton = { TextButton(onClick = { if (token.isNotBlank()) onSave(token) }) { Text("Zapisz i wyślij") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Anuluj") } }
+    )
 }
 
 // Zakładka Pranie: kafelki pralki i suszarki oraz wspólna lista prań i suszeń z 24 h

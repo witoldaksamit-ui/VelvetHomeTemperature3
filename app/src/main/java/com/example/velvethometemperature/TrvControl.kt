@@ -47,12 +47,19 @@ object TrvControl {
         data class Error(val message: String) : Result()
     }
 
-    // Wysyła polecenie, np. mapOf("target" to 21.0) / mapOf("on" to false) / mapOf("schedule" to true)
-    suspend fun send(context: Context, roomName: String, fields: Map<String, Any>): Result = withContext(Dispatchers.IO) {
+    // Wysyła polecenie dla głowicy, np. mapOf("target" to 21.0) / mapOf("on" to false) / mapOf("schedule" to true)
+    suspend fun send(context: Context, roomName: String, fields: Map<String, Any>): Result =
+        sendFile(context, path(roomName), roomName, fields)
+
+    // Włącza / wyłącza kontakt Tuya, np. "drukarka" -> sterowanie/kontakt_drukarka.json
+    suspend fun sendPlug(context: Context, name: String, on: Boolean): Result =
+        sendFile(context, "sterowanie/kontakt_$name.json", name, mapOf("on" to on))
+
+    private suspend fun sendFile(context: Context, filePath: String, label: String, fields: Map<String, Any>): Result = withContext(Dispatchers.IO) {
         val token = token(context) ?: return@withContext Result.NoToken
         val cmd = JSONObject().put("seq", System.currentTimeMillis())
         fields.forEach { (k, v) -> cmd.put(k, v) }
-        val url = "https://api.github.com/repos/$REPO/contents/${path(roomName)}"
+        val url = "https://api.github.com/repos/$REPO/contents/$filePath"
         try {
             // sha istniejącego pliku (GitHub wymaga go przy nadpisywaniu)
             val sha = request(url + "?ref=$BRANCH", "GET", token, null).let { (code, body) ->
@@ -64,7 +71,7 @@ object TrvControl {
                 }
             }
             val payload = JSONObject()
-                .put("message", "Sterowanie: $roomName $fields")
+                .put("message", "Sterowanie: $label $fields")
                 .put("content", Base64.encodeToString(cmd.toString().toByteArray(), Base64.NO_WRAP))
                 .put("branch", BRANCH)
             if (sha != null) payload.put("sha", sha)
