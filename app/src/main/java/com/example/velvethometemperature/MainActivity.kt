@@ -1113,8 +1113,19 @@ fun WasherCard(entries: List<WasherEntry>, isDryer: Boolean) {
     val on = last != null && last.online
     // w trakcie pracy odczyt jest zapisywany co 5 min – starszy niż 15 min oznacza brak danych
     val stale = last != null && last.running && last.timestamp.isBefore(ZonedDateTime.now().minusMinutes(15))
+    // suszarka z czujnikiem wilgotności: pod koniec licznik staje na 1–3 min, a suszarka dosusza,
+    // aż pranie będzie suche – wtedy zamiast odliczania pokazujemy, ile trwa ponad prognozę
+    val overtimeFrom: ZonedDateTime? = if (isDryer && last != null && last.running && last.remaining <= 3 &&
+        last.phase !in setOf(3, 13, 16)
+    ) {
+        entries.asReversed().takeWhile { it.running && it.remaining <= 3 }.lastOrNull()?.timestamp
+    } else null
     val (leftValue, leftLabel) = when {
         last == null || !last.online -> "–" to "do końca"
+        overtimeFrom != null -> {
+            val over = java.time.Duration.between(overtimeFrom, ZonedDateTime.now()).toMinutes().toInt().coerceAtLeast(0)
+            "dosusza" to "czujnik wilgotności · +" + (if (over >= 60) "${over / 60} h ${over % 60} min" else "$over min")
+        }
         last.running -> {
             val passed = java.time.Duration.between(last.timestamp, ZonedDateTime.now()).toMinutes().toInt()
             val left = (last.remaining - passed).coerceAtLeast(0)
@@ -1166,7 +1177,8 @@ fun WasherCard(entries: List<WasherEntry>, isDryer: Boolean) {
         Spacer(modifier = Modifier.height(12.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(leftValue, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Gold)
+                Text(leftValue, fontSize = if (overtimeFrom != null) 19.sp else 24.sp, fontWeight = FontWeight.Bold, color = Gold,
+                    modifier = Modifier.padding(top = if (overtimeFrom != null) 5.dp else 0.dp))
                 Text(leftLabel, fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
