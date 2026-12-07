@@ -1160,6 +1160,18 @@ fun PlugCard(title: String, name: String, entries: List<PlugEntry>) {
             Text(title.uppercase(), fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp, color = Gold)
             Text(state, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = stateColor)
         }
+        if (last?.hostUp != null) {
+            // czy drukarka po włączeniu połączyła się z siecią (Pi sprawdza pingiem co minutę)
+            Spacer(modifier = Modifier.height(12.dp))
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    if (last.hostUp) "Online" else "Offline",
+                    fontSize = 26.sp, fontWeight = FontWeight.Bold,
+                    color = if (last.hostUp) GoodGreen else Cream.copy(alpha = 0.6f)
+                )
+                Text("w sieci", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
+            }
+        }
         Spacer(modifier = Modifier.height(14.dp))
         Button(
             onClick = {
