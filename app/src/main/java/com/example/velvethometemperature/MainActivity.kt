@@ -1397,44 +1397,49 @@ fun TrvCard(roomName: String, entries: List<TrvEntry>, roomTemp: Float?) {
     }
 }
 
-// Sterowanie głowicą: grzanie włącz/wyłącz = nastawa na maksimum (zawór otwarty) albo minimum (zawór zamknięty).
-// Polecenie zawsze przełącza też głowicę w tryb ręczny (żeby harmonogram głowicy go nie nadpisał) i ją włącza.
-// Idzie przez plik na GitHubie do Termometru na Pi (patrz TrvControl.kt), więc dociera w ciągu ok. minuty.
+// Sterowanie głowicą – trzy tryby:
+//  Grzanie WŁ  = nastawa na maksimum (zawór otwarty), tryb ręczny
+//  Grzanie WYŁ = nastawa na minimum (zawór zamknięty), tryb ręczny
+//  Harmonogram = głowica sama wykonuje swój harmonogram (ustawiany w aplikacji Tuya)
+// Polecenie idzie przez plik na GitHubie do Termometru na Pi (patrz TrvControl.kt), więc dociera w ciągu ok. minuty.
 const val TRV_HEAT_ON = 30.0f
 const val TRV_HEAT_OFF = 5.0f
+
+enum class TrvMode(val label: String) { HEAT_ON("Grzanie WŁ"), HEAT_OFF("Grzanie WYŁ"), SCHEDULE("Harmonogram") }
 
 @Composable
 fun TrvControls(roomName: String, last: TrvEntry) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var desiredHeat by remember(roomName) { mutableStateOf<Boolean?>(null) }   // wysłane, czeka na potwierdzenie
+    var desired by remember(roomName) { mutableStateOf<TrvMode?>(null) }   // wysłane, czeka na potwierdzenie
     var message by remember(roomName) { mutableStateOf<String?>(null) }
     var messageIsError by remember(roomName) { mutableStateOf(false) }
     var showTokenDialog by remember { mutableStateOf(false) }
     var afterToken by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-    // aktualny stan z odczytu głowicy: max = grzanie włączone, min = wyłączone, inaczej nastawa pośrednia
-    val heatNow: Boolean? = when {
-        !last.on -> false
-        last.target >= TRV_HEAT_ON - 0.05f -> true
-        last.target <= TRV_HEAT_OFF + 0.05f -> false
+    // aktualny tryb z odczytu głowicy; null = tryb ręczny z nastawą pośrednią
+    val modeNow: TrvMode? = when {
+        !last.on -> TrvMode.HEAT_OFF
+        last.schedule -> TrvMode.SCHEDULE
+        last.target >= TRV_HEAT_ON - 0.05f -> TrvMode.HEAT_ON
+        last.target <= TRV_HEAT_OFF + 0.05f -> TrvMode.HEAT_OFF
         else -> null
     }
 
     // gdy głowica potwierdzi zmianę (nowe dane z Pi), czekająca wartość znika
     LaunchedEffect(last) {
-        if (desiredHeat != null && desiredHeat == heatNow && last.on && !last.schedule) {
-            desiredHeat = null
+        if (desired != null && desired == modeNow && last.on) {
+            desired = null
             if (!messageIsError) message = null
         }
     }
 
-    fun send(heat: Boolean) {
-        val fields = mapOf<String, Any>(
-            "target" to (if (heat) TRV_HEAT_ON else TRV_HEAT_OFF).toDouble(),
-            "on" to true,
-            "schedule" to false
-        )
+    fun send(mode: TrvMode) {
+        val fields: Map<String, Any> = when (mode) {
+            TrvMode.HEAT_ON -> mapOf("target" to TRV_HEAT_ON.toDouble(), "on" to true, "schedule" to false)
+            TrvMode.HEAT_OFF -> mapOf("target" to TRV_HEAT_OFF.toDouble(), "on" to true, "schedule" to false)
+            TrvMode.SCHEDULE -> mapOf("on" to true, "schedule" to true)
+        }
         scope.launch {
             when (val res = TrvControl.send(context, roomName, fields)) {
                 is TrvControl.Result.Ok -> {
@@ -1444,40 +1449,48 @@ fun TrvControls(roomName: String, last: TrvEntry) {
                     if (res is TrvControl.Result.BadToken) TrvControl.clearToken(context)
                     message = if (res is TrvControl.Result.BadToken) "Token GitHub nie działa – wklej nowy" else null
                     messageIsError = res is TrvControl.Result.BadToken
-                    afterToken = { send(heat) }
+                    afterToken = { send(mode) }
                     showTokenDialog = true
                 }
                 is TrvControl.Result.Error -> {
-                    desiredHeat = null
+                    desired = null
                     message = "Nie udało się wysłać (${res.message})"; messageIsError = true
                 }
             }
         }
     }
 
-    val shown = desiredHeat ?: heatNow
+    val shown = desired ?: modeNow
     Spacer(modifier = Modifier.height(12.dp))
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf(true to "Grzanie WŁ", false to "Grzanie WYŁ").forEach { (heat, label) ->
-            val selected = shown == heat
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        TrvMode.values().forEach { mode ->
+            val selected = shown == mode
+            val tint = when (mode) {
+                TrvMode.HEAT_ON -> HeatOrange
+                TrvMode.HEAT_OFF -> Plum
+                TrvMode.SCHEDULE -> Gold
+            }
             OutlinedButton(
                 onClick = {
-                    if (selected && desiredHeat == null) return@OutlinedButton
-                    desiredHeat = heat; message = null; messageIsError = false
-                    send(heat)
+                    if (selected && desired == null) return@OutlinedButton
+                    desired = mode; message = null; messageIsError = false
+                    send(mode)
                 },
                 modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                 colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = if (selected) (if (heat) HeatOrange else Plum).copy(alpha = 0.35f) else Color.Transparent
+                    containerColor = if (selected) tint.copy(alpha = 0.35f) else Color.Transparent
                 )
             ) {
-                Text(label, color = Cream, fontSize = 14.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+                Text(mode.label, color = Cream, fontSize = 13.sp, maxLines = 1, softWrap = false,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
             }
         }
     }
     val note = message
-        ?: if (desiredHeat != null) "Czeka na potwierdzenie głowicy…"
-        else if (heatNow == null) String.format("Nastawa %.1f° – wybierz WŁ albo WYŁ", last.target)
+        ?: if (desired != null) "Czeka na potwierdzenie głowicy…"
+        else if (modeNow == null) String.format("Nastawa %.1f° – wybierz tryb", last.target)
+        else if (modeNow == TrvMode.SCHEDULE) "Harmonogram ustawiasz w aplikacji Tuya"
         else null
     if (note != null) {
         Spacer(modifier = Modifier.height(6.dp))
