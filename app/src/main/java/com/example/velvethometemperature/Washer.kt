@@ -56,7 +56,15 @@ val WASHER_PHASES = mapOf(
     6 to "suszenie", 7 to "błąd", 8 to "para", 9 to "wirowanie nocne", 10 to "wirowanie"
 )
 
-val DRY_LEVELS = mapOf(1 to "do prasowania", 2 to "do szafy", 3 to "bardzo suche")
+// znaczenia kodów suszarki hOn wg integracji Home Assistant (Andre0512/hon)
+val DRY_LEVELS = mapOf(
+    1 to "do prasowania", 2 to "bez prasowania", 3 to "do szafy", 4 to "bardzo suche",
+    12 to "do prasowania", 13 to "do szafy", 14 to "do noszenia", 15 to "bardzo suche"
+)
+val DRY_PHASES = mapOf(
+    0 to "gotowa", 1 to "nagrzewanie", 2 to "suszenie", 3 to "schładzanie", 11 to "gotowa", 13 to "schładzanie",
+    14 to "nagrzewanie", 15 to "nagrzewanie", 16 to "schładzanie", 18 to "przewietrzanie", 19 to "suszenie", 20 to "suszenie"
+)
 
 fun parseWasherData(rawText: String, dryer: Boolean = false): List<WasherEntry> = rawText.lines().mapNotNull { line ->
     val t = line.trim()
@@ -95,19 +103,34 @@ private suspend fun loadLaundry(file: String, dryer: Boolean): List<WasherEntry>
 suspend fun loadWasher(): List<WasherEntry>? = loadLaundry("pralka.txt", dryer = false)
 suspend fun loadDryer(): List<WasherEntry>? = loadLaundry("suszarka.txt", dryer = true)
 
-// Jedno pranie/suszenie: od pierwszego odczytu "pracuje" do "koniec" (end) albo przerwania (aborted); end == null – trwa
+// Jedno pranie/suszenie: od pierwszego odczytu "pracuje" do "koniec" (end). Krótkie zniknięcia z sieci
+// (do 15 min) nie przerywają cyklu; dłuższa przerwa kończy go na ostatnim odczycie "pracuje" (aborted).
+// end == null – trwa
 data class WashCycle(val start: ZonedDateTime, val end: ZonedDateTime?, val program: Int, val temp: Int, val aborted: Boolean, val level: Int = 0)
+
+private const val CYCLE_GAP_MIN = 15L
 
 fun washCycles(entries: List<WasherEntry>): List<WashCycle> {
     val out = mutableListOf<WashCycle>()
     var cur: WashCycle? = null
+    var lastRun: ZonedDateTime? = null
     for (e in entries) {
-        if (e.online && e.state == 2 && cur == null) cur = WashCycle(e.timestamp, null, e.program, e.temp, false, e.level)
-        val c = cur ?: continue
-        if (e.finished) { out.add(c.copy(end = e.timestamp)); cur = null }
-        else if (!e.online || e.state == 1) { out.add(c.copy(end = e.timestamp, aborted = true)); cur = null }
+        val c = cur
+        if (c != null && !e.running && lastRun != null && e.timestamp.isAfter(lastRun.plusMinutes(CYCLE_GAP_MIN))) {
+            out.add(c.copy(end = lastRun, aborted = true)); cur = null
+        }
+        if (e.running) {
+            if (cur == null && e.state == 2) cur = WashCycle(e.timestamp, null, e.program, e.temp, false, e.level)
+            if (cur != null) lastRun = e.timestamp
+        } else if (e.finished) {
+            cur?.let { out.add(it.copy(end = e.timestamp)) }
+            cur = null
+        }
     }
-    cur?.let { out.add(it) }
+    cur?.let { c ->
+        val lr = lastRun
+        out.add(if (lr != null && ZonedDateTime.now().isAfter(lr.plusMinutes(CYCLE_GAP_MIN))) c.copy(end = lr, aborted = true) else c)
+    }
     return out
 }
 

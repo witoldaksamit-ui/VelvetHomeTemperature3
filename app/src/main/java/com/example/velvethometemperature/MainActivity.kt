@@ -1096,6 +1096,7 @@ fun WasherCard(entries: List<WasherEntry>, isDryer: Boolean) {
     fun hhmm(t: ZonedDateTime) = t.withZoneSameInstant(ZoneId.systemDefault()).format(fmt)
     val (state, stateColor) = when {
         last == null || !last.online -> "Wyłączona" to Cream.copy(alpha = 0.6f)   // brak danych = jeszcze nie odpowiadała
+        last.state == 2 && isDryer && last.phase in setOf(3, 13, 16) -> "Schładza" to GoodGreen
         last.state == 2 && isDryer -> "Suszy" to GoodGreen
         last.state == 2 && last.phase in setOf(9, 10) -> "Wiruje" to GoodGreen
         last.state == 2 && last.phase in setOf(3, 4) -> "Płucze" to GoodGreen
@@ -1122,19 +1123,19 @@ fun WasherCard(entries: List<WasherEntry>, isDryer: Boolean) {
     }
     val v2 = when {
         last == null || !on -> "–"
-        isDryer -> DRY_LEVELS[last.level] ?: if (last.level > 0) "poziom ${last.level}" else "–"
+        isDryer -> DRY_LEVELS[last.level] ?: "–"
         last.temp > 0 -> "${last.temp}°"
         else -> "zimna"
     }
     val v3 = when {
         last == null || !on -> "–"
-        isDryer -> if (last.program > 0) "${last.program}" else "–"
+        isDryer -> if (last.running) DRY_PHASES[last.phase] ?: "–" else "–"
         last.spin > 0 -> "${last.spin}"
         else -> "–"
     }
     val info = buildList {
         if (last != null && last.online) {
-            if (last.running) add(if (isDryer) "faza ${last.phase}" else "faza: " + (WASHER_PHASES[last.phase] ?: last.phase.toString()))
+            if (last.running && !isDryer) add("faza: " + (WASHER_PHASES[last.phase] ?: last.phase.toString()))
             if (!isDryer) add("program ${last.program}")
             if (last.remote) add("zdalne sterowanie")
         }
@@ -1171,8 +1172,9 @@ fun WasherCard(entries: List<WasherEntry>, isDryer: Boolean) {
                 Text(if (isDryer) "wysuszenie" else "temperatura", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(v3, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Cream)
-                Text(if (isDryer) "program" else "wirowanie", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
+                Text(v3, fontSize = if (isDryer) 18.sp else 24.sp, fontWeight = FontWeight.Bold, color = Cream,
+                    modifier = Modifier.padding(top = if (isDryer) 4.dp else 0.dp))
+                Text(if (isDryer) "faza" else "wirowanie", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
             }
         }
         if (info.isNotEmpty()) {
@@ -1223,26 +1225,12 @@ fun WashCyclesCard(washer: List<WasherEntry>, dryer: List<WasherEntry>) {
             )
         }
         cycles.forEach { (name, c) ->
-            val what = when {
-                c.end == null -> "trwa"
-                c.aborted -> "przerwane"
-                else -> "${java.time.Duration.between(c.start, c.end).toMinutes()} min"
-            }
-            val details = "program ${c.program}" + when {
-                name == "Suszarka" -> DRY_LEVELS[c.level]?.let { ", $it" } ?: ""
-                c.temp > 0 -> ", ${c.temp}°"
-                else -> ""
-            }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("$name ${hhmm(c.start)}–${c.end?.let { hhmm(it) } ?: "…"}", fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold, color = Cream, softWrap = false)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("$details · $what", fontSize = 14.sp, color = Cream.copy(alpha = 0.75f),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f))
+                Text(if (name == "Suszarka") "Suszenie" else "Pranie", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Cream)
+                Text("${hhmm(c.start)} – ${c.end?.let { hhmm(it) } ?: "trwa"}", fontSize = 14.sp, color = Cream.copy(alpha = 0.75f))
             }
         }
     }
