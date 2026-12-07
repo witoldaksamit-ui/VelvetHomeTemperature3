@@ -909,7 +909,10 @@ fun TemperatureContent(
         )
     }
     ThermostatCard(thermo)
-    trvs.forEach { (roomName, entries) -> TrvCard(roomName, entries) }
+    trvs.forEach { (roomName, entries) ->
+        val roomFile = ROOMS.firstOrNull { it.name == roomName }?.file
+        TrvCard(roomName, entries, roomFile?.let { rooms.data[it].orEmpty().lastOrNull()?.temperature })
+    }
     RangeChips(range, onRange)
     Spacer(modifier = Modifier.height(8.dp))
 
@@ -1315,9 +1318,9 @@ fun ThermostatCard(entries: List<ThermoEntry>) {
     }
 }
 
-// Kafelek głowicy termostatycznej: temperatura przy głowicy, nastawa, otwarcie zaworu, tryb, bateria
+// Kafelek głowicy termostatycznej: temperatura w pokoju (czujnik), przy głowicy, nastawa, tryb, bateria
 @Composable
-fun TrvCard(roomName: String, entries: List<TrvEntry>) {
+fun TrvCard(roomName: String, entries: List<TrvEntry>, roomTemp: Float?) {
     val last = entries.lastOrNull() ?: return
     val roomColor = ROOMS.firstOrNull { it.name == roomName }?.color ?: Cream
     val (state, stateColor) = when {
@@ -1351,16 +1354,16 @@ fun TrvCard(roomName: String, entries: List<TrvEntry>) {
         Spacer(modifier = Modifier.height(12.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(String.format("%.1f°", last.temperature), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = roomColor)
+                Text(roomTemp?.let { String.format("%.1f°", it) } ?: "–", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = roomColor)
+                Text("w pokoju", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(String.format("%.1f°", last.temperature), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Cream)
                 Text("przy głowicy", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(if (last.on) String.format("%.1f°", last.target) else "–", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Cream)
                 Text("nastawa", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(last.opening?.let { "$it%" } ?: "–", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Cream)
-                Text("otwarcie zaworu", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
             }
         }
         Spacer(modifier = Modifier.height(8.dp))
