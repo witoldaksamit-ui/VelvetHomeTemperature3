@@ -920,10 +920,7 @@ fun TemperatureContent(
         )
     }
     ThermostatCard(thermo)
-    trvs.forEach { (roomName, entries) ->
-        val roomFile = ROOMS.firstOrNull { it.name == roomName }?.file
-        TrvCard(roomName, entries, roomFile?.let { rooms.data[it].orEmpty().lastOrNull()?.temperature })
-    }
+    trvs.forEach { (roomName, entries) -> TrvCard(roomName, entries) }
     RangeChips(range, onRange)
     Spacer(modifier = Modifier.height(8.dp))
 
@@ -1487,12 +1484,17 @@ fun ThermostatCard(entries: List<ThermoEntry>) {
     }
 }
 
-// Kafelek głowicy termostatycznej: temperatura w pokoju (czujnik), przy głowicy, nastawa, tryb, bateria
+// Kafelek głowicy termostatycznej: stan (wyłączona / nie grzeje / grzeje), temperatura przy głowicy, nastawa, tryb, bateria
 @Composable
-fun TrvCard(roomName: String, entries: List<TrvEntry>, roomTemp: Float?) {
+fun TrvCard(roomName: String, entries: List<TrvEntry>) {
     val last = entries.lastOrNull() ?: return
     val roomColor = ROOMS.firstOrNull { it.name == roomName }?.color ?: Cream
-    val (state, stateColor) = if (last.on) "Włączona" to GoodGreen else "Wyłączona" to Cream.copy(alpha = 0.6f)
+    // grzeje = głowica otworzyła zawór (stan zgłaszany przez głowicę; procentu otwarcia ten model nie podaje)
+    val (state, stateColor) = when {
+        !last.on -> "Wyłączona" to Cream.copy(alpha = 0.6f)
+        last.heating -> "Grzeje" to HeatOrange
+        else -> "Nie grzeje" to Cream.copy(alpha = 0.75f)
+    }
     val stale = last.timestamp.isBefore(ZonedDateTime.now().minusMinutes(STALE_MINUTES))
     val time = last.timestamp.withZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))
     val info = listOf(
@@ -1519,11 +1521,7 @@ fun TrvCard(roomName: String, entries: List<TrvEntry>, roomTemp: Float?) {
         Spacer(modifier = Modifier.height(12.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(roomTemp?.let { String.format("%.1f°", it) } ?: "–", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = roomColor)
-                Text("w pokoju", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(String.format("%.1f°", last.temperature), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Cream)
+                Text(String.format("%.1f°", last.temperature), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = roomColor)
                 Text("przy głowicy", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
