@@ -51,10 +51,6 @@ object TrvControl {
     suspend fun send(context: Context, roomName: String, fields: Map<String, Any>): Result =
         sendFile(context, path(roomName), roomName, fields)
 
-    // Włącza / wyłącza kontakt Tuya, np. "drukarka" -> sterowanie/kontakt_drukarka.json
-    suspend fun sendPlug(context: Context, name: String, on: Boolean): Result =
-        sendFile(context, "sterowanie/kontakt_$name.json", name, mapOf("on" to on))
-
     private suspend fun sendFile(context: Context, filePath: String, label: String, fields: Map<String, Any>): Result = withContext(Dispatchers.IO) {
         val token = token(context) ?: return@withContext Result.NoToken
         val cmd = JSONObject().put("seq", System.currentTimeMillis())
