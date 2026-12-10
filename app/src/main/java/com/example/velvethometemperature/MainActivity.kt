@@ -1172,21 +1172,23 @@ fun WasherCard(entries: List<WasherEntry>, isDryer: Boolean) {
             Text(state, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = stateColor)
         }
         Spacer(modifier = Modifier.height(12.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(leftValue, fontSize = if (overtimeFrom != null) 19.sp else 24.sp, fontWeight = FontWeight.Bold, color = Gold,
-                    modifier = Modifier.padding(top = if (overtimeFrom != null) 5.dp else 0.dp))
-                Text(leftLabel, fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(v2, fontSize = if (isDryer) 18.sp else 24.sp, fontWeight = FontWeight.Bold, color = Cream,
-                    modifier = Modifier.padding(top = if (isDryer) 4.dp else 0.dp))
-                Text(if (isDryer) "wysuszenie" else "temperatura", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(v3, fontSize = if (isDryer) 18.sp else 24.sp, fontWeight = FontWeight.Bold, color = Cream,
-                    modifier = Modifier.padding(top = if (isDryer) 4.dp else 0.dp))
-                Text(if (isDryer) "faza" else "wirowanie", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
+        // trzy kolumny o równej szerokości; dłuższe opisy (np. "bardzo suche", "czujnik wilgotności · +30 min")
+        // zawijają się w obrębie swojej kolumny zamiast nachodzić na sąsiednią
+        val center = androidx.compose.ui.text.style.TextAlign.Center
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(
+                Triple(leftValue, leftLabel, Gold),
+                Triple(v2, if (isDryer) "wysuszenie" else "temperatura", Cream),
+                Triple(v3, if (isDryer) "faza" else "wirowanie", Cream)
+            ).forEachIndexed { i, (value, label, color) ->
+                // pierwsza kolumna (czas) mniejsza tylko przy "dosusza", pozostałe – zawsze dla suszarki (opisy słowne)
+                val smallText = if (i == 0) overtimeFrom != null else isDryer
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                    Text(value, fontSize = if (smallText) 17.sp else 24.sp, fontWeight = FontWeight.Bold, color = color,
+                        textAlign = center, lineHeight = if (smallText) 20.sp else 28.sp,
+                        modifier = Modifier.padding(top = if (smallText) 4.dp else 0.dp))
+                    Text(label, fontSize = 11.sp, color = Cream.copy(alpha = 0.7f), textAlign = center, lineHeight = 14.sp)
+                }
             }
         }
         if (info.isNotEmpty()) {
