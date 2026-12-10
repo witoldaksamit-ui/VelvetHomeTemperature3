@@ -1186,7 +1186,8 @@ fun WasherCard(entries: List<WasherEntry>, isDryer: Boolean) {
                 Triple(v3, if (isDryer) "faza" else "wirowanie", Cream)
             ).forEachIndexed { i, (value, label, color) ->
                 // pierwsza kolumna (czas) mniejsza tylko przy "dosusza", pozostałe – zawsze dla suszarki (opisy słowne)
-                val smallText = if (i == 0) overtimeFrom != null else isDryer
+                // czas z godzinami ("2 h 10 min") też mniejszy, żeby zmieścił się w jednej linii
+                val smallText = if (i == 0) overtimeFrom != null || value.contains(" h ") else isDryer
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
                     Text(value, fontSize = if (smallText) 17.sp else 24.sp, fontWeight = FontWeight.Bold, color = color,
                         textAlign = center, lineHeight = if (smallText) 20.sp else 28.sp,
