@@ -43,7 +43,9 @@ data class WasherEntry(
     val remaining: Int,    // minuty do końca
     val error: Int,
     val remote: Boolean,
-    val level: Int = 0     // suszarka: stopień wysuszenia
+    val level: Int = 0,    // suszarka: stopień wysuszenia
+    val power: Float? = null,   // suszarka: moc z gniazdka (W)
+    val energy: Float? = null   // suszarka: licznik energii gniazdka (Wh, rośnie bez końca)
 ) {
     val running get() = online && state in WASHER_RUNNING
     val finished get() = online && state in WASHER_DONE
@@ -76,7 +78,8 @@ fun parseWasherData(rawText: String, dryer: Boolean = false): List<WasherEntry> 
         if (dryer) WasherEntry(
             timestamp = ts, online = p.getOrNull(1) == "1",
             state = num(2), phase = num(3), program = num(4), temp = 0, spin = 0,
-            remaining = num(6), error = num(7), remote = p.getOrNull(8) == "1", level = num(5)
+            remaining = num(6), error = num(7), remote = p.getOrNull(8) == "1", level = num(5),
+            power = p.getOrNull(9)?.toFloatOrNull(), energy = p.getOrNull(10)?.toFloatOrNull()
         ) else WasherEntry(
             timestamp = ts, online = p.getOrNull(1) == "1",
             state = num(2), phase = num(3), program = num(4), temp = num(5), spin = num(6),
@@ -106,9 +109,20 @@ suspend fun loadDryer(): List<WasherEntry>? = loadLaundry("suszarka.txt", dryer 
 // Jedno pranie/suszenie: od pierwszego odczytu "pracuje" do "koniec" (end). Krótkie zniknięcia z sieci
 // (do 15 min) nie przerywają cyklu; dłuższa przerwa kończy go na ostatnim odczycie "pracuje" (aborted).
 // end == null – trwa
-data class WashCycle(val start: ZonedDateTime, val end: ZonedDateTime?, val program: Int, val temp: Int, val aborted: Boolean, val level: Int = 0)
+data class WashCycle(
+    val start: ZonedDateTime, val end: ZonedDateTime?, val program: Int, val temp: Int, val aborted: Boolean, val level: Int = 0,
+    val energyStart: Float? = null, val energyEnd: Float? = null   // licznik gniazdka (Wh) na początku i końcu cyklu
+) {
+    // zużycie energii w cyklu w Wh (różnica licznika gniazdka); null, gdy brak pomiaru
+    val energyWh: Float? get() = if (energyStart != null && energyEnd != null && energyEnd > energyStart) energyEnd - energyStart else null
+}
+
+fun formatKwh(wh: Float): String = String.format("%.2f kWh", wh / 1000).replace('.', ',')
 
 private const val CYCLE_GAP_MIN = 15L
+
+private fun WashCycle.withEnergy(e: WasherEntry): WashCycle =
+    if (e.energy == null) this else copy(energyStart = energyStart ?: e.energy, energyEnd = e.energy)
 
 fun washCycles(entries: List<WasherEntry>): List<WashCycle> {
     val out = mutableListOf<WashCycle>()
@@ -123,9 +137,10 @@ fun washCycles(entries: List<WasherEntry>): List<WashCycle> {
             if (cur == null && e.state == 2) cur = WashCycle(e.timestamp, null, e.program, e.temp, false, e.level)
             if (cur != null) lastRun = e.timestamp
         } else if (e.finished) {
-            cur?.let { out.add(it.copy(end = e.timestamp)) }
+            cur?.let { out.add(it.withEnergy(e).copy(end = e.timestamp)) }
             cur = null
         }
+        cur = cur?.withEnergy(e)
     }
     cur?.let { c ->
         val lr = lastRun
@@ -175,7 +190,8 @@ object WasherNotifier {
             .setContentTitle(if (dryer) "Suszenie zakończone" else "Pranie zakończone")
             .setContentText(
                 (if (dryer) "Suszarka" else "Pralka") +
-                    " skończyła o $time (program ${cycle.program}, $minutes min). Można wyjmować."
+                    " skończyła o $time (program ${cycle.program}, $minutes min" +
+                    (cycle.energyWh?.let { ", " + formatKwh(it) } ?: "") + "). Można wyjmować."
             )
             .setContentIntent(open)
             .setAutoCancel(true)

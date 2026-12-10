@@ -1149,6 +1149,10 @@ fun WasherCard(entries: List<WasherEntry>, isDryer: Boolean) {
             if (last.running && !isDryer) add("faza: " + (WASHER_PHASES[last.phase] ?: last.phase.toString()))
             if (!isDryer) add("program ${last.program}")
             if (last.remote) add("zdalne sterowanie")
+            if (isDryer && last.running) {   // moc i zużycie bieżącego suszenia (z gniazdka)
+                last.power?.let { add(if (it >= 1000) String.format("moc %.2f kW", it / 1000).replace('.', ',') else "moc ${it.roundToInt()} W") }
+                washCycles(entries).lastOrNull { it.end == null }?.energyWh?.let { add("zużyto " + formatKwh(it)) }
+            }
         }
         if (last != null) add((if (last.online) "odczyt " else "od ") + hhmm(last.timestamp) + if (stale) " · nieaktualne" else "")
     }.joinToString(" · ")
@@ -1244,7 +1248,8 @@ fun WashCyclesCard(washer: List<WasherEntry>, dryer: List<WasherEntry>) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(if (name == "Suszarka") "Suszenie" else "Pranie", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Cream)
-                Text("${hhmm(c.start)} – ${c.end?.let { hhmm(it) } ?: "trwa"}", fontSize = 14.sp, color = Cream.copy(alpha = 0.75f))
+                Text("${hhmm(c.start)} – ${c.end?.let { hhmm(it) } ?: "trwa"}" + (c.energyWh?.let { " · " + formatKwh(it) } ?: ""),
+                    fontSize = 14.sp, color = Cream.copy(alpha = 0.75f))
             }
         }
     }
