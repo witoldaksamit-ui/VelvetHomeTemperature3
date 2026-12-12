@@ -1335,17 +1335,11 @@ fun ThermostatCard(entries: List<ThermoEntry>) {
     }
 }
 
-// Kafelek głowicy termostatycznej: stan (wyłączona / nie grzeje / grzeje), temperatura przy głowicy, nastawa, tryb, bateria
+// Kafelek głowicy termostatycznej: włączona/wyłączona, tryb, bateria, ostatni odczyt i przyciski sterowania
 @Composable
 fun TrvCard(roomName: String, entries: List<TrvEntry>) {
     val last = entries.lastOrNull() ?: return
-    val roomColor = ROOMS.firstOrNull { it.name == roomName }?.color ?: Cream
-    // grzeje = głowica otworzyła zawór (stan zgłaszany przez głowicę; procentu otwarcia ten model nie podaje)
-    val (state, stateColor) = when {
-        !last.on -> "Wyłączona" to Cream.copy(alpha = 0.6f)
-        last.heating -> "Grzeje" to HeatOrange
-        else -> "Nie grzeje" to Cream.copy(alpha = 0.75f)
-    }
+    val (state, stateColor) = if (last.on) "Włączona" to GoodGreen else "Wyłączona" to Cream.copy(alpha = 0.6f)
     val stale = last.timestamp.isBefore(ZonedDateTime.now().minusMinutes(STALE_MINUTES))
     val time = last.timestamp.withZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))
     val info = listOf(
@@ -1368,17 +1362,6 @@ fun TrvCard(roomName: String, entries: List<TrvEntry>) {
         ) {
             Text("GŁOWICA – ${roomName.uppercase()}", fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp, color = Gold)
             Text(state, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = stateColor)
-        }
-        Spacer(modifier = Modifier.height(12.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(String.format("%.1f°", last.temperature), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = roomColor)
-                Text("przy głowicy", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(if (last.on) String.format("%.1f°", last.target) else "–", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Cream)
-                Text("nastawa", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
-            }
         }
         Spacer(modifier = Modifier.height(8.dp))
         Text(
@@ -1403,14 +1386,13 @@ fun TrvCard(roomName: String, entries: List<TrvEntry>) {
     }
 }
 
-// Sterowanie głowicą: nastawa ±0,5 °C, włącz/wyłącz, harmonogram/ręcznie.
+// Sterowanie głowicą: włącz/wyłącz i ręcznie/harmonogram (bez zadawania temperatury).
 // Polecenie idzie przez plik na GitHubie do Termometru na Pi (patrz TrvControl.kt), więc zmiana
 // dociera do głowicy w ciągu ok. minuty; do tego czasu aplikacja pokazuje "czeka na głowicę".
 @Composable
 fun TrvControls(roomName: String, last: TrvEntry) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var desiredTarget by remember(roomName) { mutableStateOf<Float?>(null) }   // nastawa wysłana / do wysłania
     var desiredOn by remember(roomName) { mutableStateOf<Boolean?>(null) }
     var desiredSchedule by remember(roomName) { mutableStateOf<Boolean?>(null) }
     var message by remember(roomName) { mutableStateOf<String?>(null) }
@@ -1420,10 +1402,9 @@ fun TrvControls(roomName: String, last: TrvEntry) {
 
     // gdy głowica potwierdzi zmianę (nowe dane z Pi), czekające wartości znikają
     LaunchedEffect(last) {
-        if (desiredTarget != null && kotlin.math.abs(desiredTarget!! - last.target) < 0.05f) desiredTarget = null
         if (desiredOn == last.on) desiredOn = null
         if (desiredSchedule == last.schedule) desiredSchedule = null
-        if (desiredTarget == null && desiredOn == null && desiredSchedule == null && !messageIsError) message = null
+        if (desiredOn == null && desiredSchedule == null && !messageIsError) message = null
     }
 
     fun send(fields: Map<String, Any>) {
@@ -1446,43 +1427,11 @@ fun TrvControls(roomName: String, last: TrvEntry) {
         }
     }
 
-    // nastawa: kilka szybkich kliknięć ±0,5 wysyła jedno polecenie (1,5 s po ostatnim kliknięciu)
-    var targetToSend by remember(roomName) { mutableStateOf<Float?>(null) }
-    LaunchedEffect(targetToSend) {
-        val t = targetToSend ?: return@LaunchedEffect
-        delay(1500)
-        send(mapOf("target" to t.toDouble()))
-        targetToSend = null
-    }
-    fun changeTarget(delta: Float) {
-        val base = desiredTarget ?: last.target
-        val next = ((base + delta) * 2).roundToInt() / 2f
-        if (next < 5f || next > 30f) return
-        desiredTarget = next
-        targetToSend = next
-        message = null; messageIsError = false
-    }
-
     val on = desiredOn ?: last.on
     val schedule = desiredSchedule ?: last.schedule
-    val shownTarget = desiredTarget ?: last.target
-    val pending = desiredTarget != null || desiredOn != null || desiredSchedule != null
+    val pending = desiredOn != null || desiredSchedule != null
 
     Spacer(modifier = Modifier.height(12.dp))
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        OutlinedButton(onClick = { changeTarget(-0.5f) }, enabled = on) { Text("−0,5", color = Cream) }
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 18.dp)) {
-            Text(String.format("%.1f°", shownTarget), fontSize = 22.sp, fontWeight = FontWeight.Bold,
-                color = if (desiredTarget != null) Gold else Cream)
-            Text(if (desiredTarget != null) "ustawiam…" else "ustaw nastawę", fontSize = 11.sp, color = Cream.copy(alpha = 0.7f))
-        }
-        OutlinedButton(onClick = { changeTarget(0.5f) }, enabled = on) { Text("+0,5", color = Cream) }
-    }
-    Spacer(modifier = Modifier.height(8.dp))
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(
             onClick = { desiredOn = !on; message = null; messageIsError = false; send(mapOf("on" to !on)) },
