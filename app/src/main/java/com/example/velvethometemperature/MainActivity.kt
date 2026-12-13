@@ -1339,7 +1339,13 @@ fun ThermostatCard(entries: List<ThermoEntry>) {
 @Composable
 fun TrvCard(roomName: String, entries: List<TrvEntry>) {
     val last = entries.lastOrNull() ?: return
-    val (state, stateColor) = if (last.on) "Włączona" to GoodGreen else "Wyłączona" to Cream.copy(alpha = 0.6f)
+    // "Włączona" = grzanie na maksimum (nastawa 30 °C, tryb ręczny) – tak ustawia ją przycisk Włącz
+    val (state, stateColor) = when {
+        !last.on -> "Wyłączona" to Cream.copy(alpha = 0.6f)
+        last.schedule -> "Harmonogram" to Gold
+        trvHeatMax(last) -> "Włączona" to GoodGreen
+        else -> String.format("Nastawa %.1f°", last.target) to Cream.copy(alpha = 0.75f)
+    }
     val stale = last.timestamp.isBefore(ZonedDateTime.now().minusMinutes(STALE_MINUTES))
     val time = last.timestamp.withZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))
     val info = listOf(
@@ -1387,6 +1393,10 @@ fun TrvCard(roomName: String, entries: List<TrvEntry>) {
 }
 
 // Sterowanie głowicą: włącz/wyłącz i ręcznie/harmonogram (bez zadawania temperatury).
+// Włącz = nastawa na maksimum (30 °C) w trybie ręcznym, czyli zawór otwarty; Wyłącz = głowica wyłączona.
+const val TRV_MAX = 30.0f
+fun trvHeatMax(e: TrvEntry): Boolean = e.on && !e.schedule && e.target >= TRV_MAX - 0.05f
+
 // Polecenie idzie przez plik na GitHubie do Termometru na Pi (patrz TrvControl.kt), więc zmiana
 // dociera do głowicy w ciągu ok. minuty; do tego czasu aplikacja pokazuje "czeka na głowicę".
 @Composable
@@ -1402,7 +1412,7 @@ fun TrvControls(roomName: String, last: TrvEntry) {
 
     // gdy głowica potwierdzi zmianę (nowe dane z Pi), czekające wartości znikają
     LaunchedEffect(last) {
-        if (desiredOn == last.on) desiredOn = null
+        if (desiredOn != null && desiredOn == (if (desiredOn == true) trvHeatMax(last) else last.on)) desiredOn = null
         if (desiredSchedule == last.schedule) desiredSchedule = null
         if (desiredOn == null && desiredSchedule == null && !messageIsError) message = null
     }
@@ -1427,19 +1437,22 @@ fun TrvControls(roomName: String, last: TrvEntry) {
         }
     }
 
-    val on = desiredOn ?: last.on
+    val on = desiredOn ?: trvHeatMax(last)   // przycisk: "Wyłącz", gdy grzeje na maksimum, inaczej "Włącz"
     val schedule = desiredSchedule ?: last.schedule
     val pending = desiredOn != null || desiredSchedule != null
 
     Spacer(modifier = Modifier.height(12.dp))
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(
-            onClick = { desiredOn = !on; message = null; messageIsError = false; send(mapOf("on" to !on)) },
+            onClick = {
+                desiredOn = !on; message = null; messageIsError = false
+                send(if (!on) mapOf("on" to true, "target" to TRV_MAX.toDouble(), "schedule" to false) else mapOf("on" to false))
+            },
             modifier = Modifier.weight(1f)
         ) { Text(if (on) "Wyłącz" else "Włącz", color = Cream, fontSize = 13.sp) }
         OutlinedButton(
-            onClick = { desiredSchedule = !schedule; message = null; messageIsError = false; send(mapOf("schedule" to !schedule)) },
-            modifier = Modifier.weight(1f), enabled = on
+            onClick = { desiredSchedule = !schedule; message = null; messageIsError = false; send(if (!schedule) mapOf("schedule" to true, "on" to true) else mapOf("schedule" to false)) },
+            modifier = Modifier.weight(1f)
         ) { Text(if (schedule) "Harmonogram ✓" else "Ręcznie ✓", color = Cream, fontSize = 13.sp) }
     }
     val note = message ?: if (pending) "Czeka na potwierdzenie głowicy…" else null
