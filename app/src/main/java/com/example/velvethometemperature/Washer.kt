@@ -200,11 +200,55 @@ object WasherNotifier {
     }
 }
 
+// ---------- Powiadomienie o pełnym zbiorniku osuszacza ----------
+
+object TankNotifier {
+    private const val CHANNEL = "osuszacz"
+    private const val PREFS = "osuszacz"
+    private const val KEY_LAST = "last_full"
+    private const val TANK_FULL = 64          // bit 6 w polu błędów osuszacza
+    private const val MAX_AGE_H = 12L         // starszych zdarzeń nie zgłaszamy
+
+    // Powiadamia raz na każde zapełnienie zbiornika: od pierwszego odczytu "pełny" w bieżącej serii
+    fun check(context: Context, entries: List<DehumEntry>) {
+        if (entries.isEmpty() || (entries.last().fault and TANK_FULL) == 0) return
+        val since = entries.asReversed().takeWhile { (it.fault and TANK_FULL) != 0 }.last().timestamp
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val sinceS = since.toEpochSecond()
+        if (sinceS <= prefs.getLong(KEY_LAST, 0L)) return
+        prefs.edit().putLong(KEY_LAST, sinceS).apply()
+        if (since.isBefore(ZonedDateTime.now().minusHours(MAX_AGE_H))) return
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+        val nm = context.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL, "Osuszacz", NotificationManager.IMPORTANCE_DEFAULT)
+                .apply { description = "Powiadomienie o pełnym zbiorniku na wodę" }
+        )
+        val open = PendingIntent.getActivity(
+            context, 1,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val time = since.withZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))
+        val n = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_washer)
+            .setContentTitle("Pełny zbiornik osuszacza")
+            .setContentText("Zbiornik na wodę jest pełny od $time – osuszacz przestał osuszać. Opróżnij zbiornik.")
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(1003, n) }
+    }
+}
+
 // Sprawdzanie końca prania i suszenia w tle co 15 minut (najczęściej, na ile pozwala Android)
 class WasherCheckWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         loadWasher()?.let { WasherNotifier.check(applicationContext, it) }
         loadDryer()?.let { WasherNotifier.check(applicationContext, it, dryer = true) }
+        loadDehum()?.let { TankNotifier.check(applicationContext, it) }
         return Result.success()
     }
 

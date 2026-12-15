@@ -586,7 +586,12 @@ fun HomeScreen() {
                             runCatching { VelvetWidget().updateAll(context) }
                         }
                     }
-                    launch { loadDehum()?.let { dehum = it } }
+                    launch {
+                        loadDehum()?.let {
+                            dehum = it
+                            TankNotifier.check(context, it)   // pełny zbiornik – powiadomienie od razu przy otwartej aplikacji
+                        }
+                    }
                     launch { loadThermo()?.let { thermo = it } }
                     launch { loadTrvs().takeIf { it.isNotEmpty() }?.let { trvs = it } }
                     launch {
